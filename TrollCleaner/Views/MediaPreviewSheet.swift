@@ -88,6 +88,7 @@ struct MediaPreviewSheet: View {
         .onDisappear {
             player?.pause()
             player = nil
+            MediaPreviewService.shared.clearPlaybackTempFiles()
         }
         .sheet(isPresented: $showShareSheet) {
             if let url = shareURL {
@@ -303,12 +304,20 @@ struct MediaPreviewSheet: View {
 
     private func loadMedia() {
         if item.mediaKind == .video {
-            if let url = MediaPreviewService.shared.playableURL(for: item) {
-                self.player = AVPlayer(url: url)
-            } else {
-                self.videoErrorText = "无法创建视频预览链接"
+            isLoadingMedia = true
+            Task {
+                if let url = await MediaPreviewService.shared.preparePlayableVideoURL(for: item) {
+                    await MainActor.run {
+                        self.player = AVPlayer(url: url)
+                        self.isLoadingMedia = false
+                    }
+                } else {
+                    await MainActor.run {
+                        self.videoErrorText = "无法准备视频播放流，可能是未下载完整的缓存片段"
+                        self.isLoadingMedia = false
+                    }
+                }
             }
-            isLoadingMedia = false
         } else if item.mediaKind == .image || item.mediaKind == .gif {
             Task {
                 let loaded = await MediaPreviewService.shared.loadFullImage(for: item)

@@ -447,7 +447,7 @@ struct AppDetailView: View {
     }
 }
 
-/// 单个业务分类的展开文件清单页（支持搜索、排序、勾选、点击看图播视频）
+/// 单个业务分类的展开文件清单页（对 QQ/微信「聊天视频」「聊天图片」默认采用大图缩略图网格，一键切换网格/列表）
 private struct CategoryDetailFileListView: View {
     let group: CategoryGroup
     @Binding var selectedPaths: Set<String>
@@ -455,6 +455,21 @@ private struct CategoryDetailFileListView: View {
 
     @State private var searchText: String = ""
     @State private var displayLimit: Int = 200
+    @State private var useGridLayout: Bool
+
+    private let gridColumns = [
+        GridItem(.flexible(), spacing: 3),
+        GridItem(.flexible(), spacing: 3),
+        GridItem(.flexible(), spacing: 3)
+    ]
+
+    init(group: CategoryGroup, selectedPaths: Binding<Set<String>>, onPreview: @escaping (CacheFileItem) -> Void) {
+        self.group = group
+        self._selectedPaths = selectedPaths
+        self.onPreview = onPreview
+        let isVisualCat = (group.category == .chatVideos || group.category == .chatImages || group.category == .stickersAndAvatars || group.category == .socialFeeds)
+        self._useGridLayout = State(initialValue: isVisualCat)
+    }
 
     private var filteredItems: [CacheFileItem] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -466,53 +481,114 @@ private struct CategoryDetailFileListView: View {
         }
     }
 
+    private var hasVisualMedia: Bool {
+        group.items.contains { $0.mediaKind.isVisualMedia }
+    }
+
     var body: some View {
-        List {
-            if group.category == .protectedData {
-                Section {
-                    HStack(spacing: 10) {
-                        Image(systemName: "lock.shield.fill")
-                            .foregroundColor(.red)
-                        Text("此分类包含聊天记录数据库与登录配置文件，系统已锁定禁止勾选删除，以防数据损坏。")
+        Group {
+            if useGridLayout && hasVisualMedia {
+                ScrollView {
+                    HStack {
+                        Text("共 \(filteredItems.count) 项 · \(ByteFormatHelper.string(from: group.totalSize)) · 点图直接看/播放")
                             .font(.caption)
                             .foregroundColor(.secondary)
+                        Spacer()
                     }
-                }
-            }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
 
-            Section(header: Text("共 \(filteredItems.count) 个文件 · \(ByteFormatHelper.string(from: group.totalSize))")) {
-                ForEach(Array(filteredItems.prefix(displayLimit))) { item in
-                    FileItemRowView(
-                        item: item,
-                        isSelected: selectedPaths.contains(item.path),
-                        onToggleSelect: {
-                            guard item.isDeletable else { return }
-                            if selectedPaths.contains(item.path) {
-                                selectedPaths.remove(item.path)
-                            } else {
-                                selectedPaths.insert(item.path)
+                    LazyVGrid(columns: gridColumns, spacing: 3) {
+                        ForEach(Array(filteredItems.prefix(displayLimit))) { item in
+                            MediaThumbnailCell(
+                                item: item,
+                                isSelected: selectedPaths.contains(item.path),
+                                isSelectionMode: false,
+                                onTapCell: { onPreview(item) },
+                                onTapCheck: {
+                                    guard item.isDeletable else { return }
+                                    if selectedPaths.contains(item.path) {
+                                        selectedPaths.remove(item.path)
+                                    } else {
+                                        selectedPaths.insert(item.path)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 3)
+
+                    if filteredItems.count > displayLimit {
+                        Button("加载更多（剩余 \(filteredItems.count - displayLimit) 项）") {
+                            displayLimit += 200
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .cornerRadius(10)
+                        .padding(12)
+                    }
+
+                    Color.clear.frame(height: 80)
+                }
+                .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            } else {
+                List {
+                    if group.category == .protectedData {
+                        Section {
+                            HStack(spacing: 10) {
+                                Image(systemName: "lock.shield.fill")
+                                    .foregroundColor(.red)
+                                Text("此分类包含聊天记录数据库与登录配置文件，系统已锁定禁止勾选删除，以防数据损坏。")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
                             }
-                        },
-                        onTapPreview: { onPreview(item) }
-                    )
-                }
-
-                if filteredItems.count > displayLimit {
-                    Button("加载更多（剩余 \(filteredItems.count - displayLimit) 项）") {
-                        displayLimit += 200
+                        }
                     }
-                    .font(.subheadline.weight(.medium))
+
+                    Section(header: Text("共 \(filteredItems.count) 个文件 · \(ByteFormatHelper.string(from: group.totalSize))")) {
+                        ForEach(Array(filteredItems.prefix(displayLimit))) { item in
+                            FileItemRowView(
+                                item: item,
+                                isSelected: selectedPaths.contains(item.path),
+                                onToggleSelect: {
+                                    guard item.isDeletable else { return }
+                                    if selectedPaths.contains(item.path) {
+                                        selectedPaths.remove(item.path)
+                                    } else {
+                                        selectedPaths.insert(item.path)
+                                    }
+                                },
+                                onTapPreview: { onPreview(item) }
+                            )
+                        }
+
+                        if filteredItems.count > displayLimit {
+                            Button("加载更多（剩余 \(filteredItems.count - displayLimit) 项）") {
+                                displayLimit += 200
+                            }
+                            .font(.subheadline.weight(.medium))
+                        }
+                    }
                 }
+                .listStyle(.insetGrouped)
             }
         }
-        .listStyle(.insetGrouped)
         .navigationTitle(group.category.rawValue)
         .searchable(text: $searchText, prompt: "按文件名、目录或类型搜索")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                if group.category != .protectedData {
-                    Button(isAllSelected ? "取消全选" : "全选本类") {
-                        toggleAll()
+                HStack(spacing: 12) {
+                    if hasVisualMedia {
+                        Button(action: { useGridLayout.toggle() }) {
+                            Image(systemName: useGridLayout ? "list.bullet" : "square.grid.2x2")
+                        }
+                    }
+                    if group.category != .protectedData {
+                        Button(isAllSelected ? "取消全选" : "全选本类") {
+                            toggleAll()
+                        }
                     }
                 }
             }

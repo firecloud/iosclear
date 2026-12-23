@@ -35,10 +35,16 @@ struct SettingsAndInfoView: View {
                         detail: "通过读取文件前 32 字节魔数（Magic Bytes），无需文件后缀即可直接识别 QQ/微信缓存中的 JPEG、PNG、GIF、WebP、HEIC 与 MP4/MOV 视频。"
                     )
                     infoRow(
+                        icon: "face.smiling.fill",
+                        color: .orange,
+                        title: "相册重复去重与表情包识别",
+                        detail: "纯本地 64-bit dHash 感知哈希查重（支持重复图片、连拍相似图及压缩重复视频），并综合动图、白底熊猫头与像素特征识别无意义表情包；所有相册清理均安全移入系统「最近删除」。"
+                    )
+                    infoRow(
                         icon: "link",
                         color: .green,
-                        title: "零拷贝视频预览技术",
-                        detail: "播放无后缀缓存视频时仅创建轻量符号链接，不复制原文件、不额外占用手机存储空间，退回后台自动清理。"
+                        title: "QQ/微信视频可靠缩略图与零残留播放",
+                        detail: "优先读取伴生封面与零拷贝软链，若跨容器受限则按需解码关键帧后立即回收临时文件，保证视频直接先看清缩略图与时长。"
                     )
                 }
 
@@ -55,7 +61,7 @@ struct SettingsAndInfoView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("1.0.0 (iOS 15+ TrollStore)")
+                        Text("1.1.0 (iOS 15+ TrollStore)")
                             .foregroundColor(.secondary)
                     }
                     HStack {

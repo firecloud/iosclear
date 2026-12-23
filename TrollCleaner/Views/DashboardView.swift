@@ -10,7 +10,9 @@ import SwiftUI
 
 struct DashboardView: View {
     @EnvironmentObject private var viewModel: CleanerViewModel
+    @EnvironmentObject private var photoViewModel: PhotoCleanerViewModel
     let onJumpToAllApps: () -> Void
+    let onJumpToPhotoCleaner: () -> Void
 
     var body: some View {
         NavigationView {
@@ -21,6 +23,9 @@ struct DashboardView: View {
 
                     // 2. 存储空间环形仪表盘卡片
                     storageOverviewCard
+
+                    // 2.5 相册分类、重复图片/视频与表情包清理快捷入口
+                    photoQuickEntryCard
 
                     // 3. 社交与重点应用专清区（QQ / 微信 / 抖音 / B站等）
                     if !viewModel.prioritySocialApps.isEmpty {
@@ -167,6 +172,58 @@ struct DashboardView: View {
                     .foregroundColor(.primary)
             }
         }
+    }
+
+    // MARK: - 相册智能清理快捷入口卡
+
+    private var photoQuickEntryCard: some View {
+        Button(action: onJumpToPhotoCleaner) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.purple, Color.pink],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 46, height: 46)
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.title3)
+                        .foregroundColor(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("相册智能清理 & 重复去重")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(.primary)
+                        Text("NEW")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.pink.opacity(0.16))
+                            .foregroundColor(.pink)
+                            .cornerRadius(4)
+                    }
+                    Text("查找重复图片/视频、识别无意义表情包、清理截图与超大视频")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Color(.tertiaryLabel))
+            }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground))
+            .cornerRadius(14)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 社交专清入口区

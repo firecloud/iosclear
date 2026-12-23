@@ -2,16 +2,19 @@
 //  MediaGalleryView.swift
 //  TrollCleaner
 //
-//  相册式媒体画廊：专治 QQ / 微信等 App 缓存里成百上千的无后缀图片与短视频。
-//  支持按类型与大文件筛选、按体积/时间排序、点击缩略图直接全屏预览或播放视频、批量多选清理。
+//  相册式媒体画廊（v1.1.0 增强版）：
+//  - 专治 QQ / 微信等 App 缓存里的无后缀图片与短视频
+//  - 视频直接显示高清封面缩略图 + 居中播放图标 + 视频时长角标
+//  - 新增「疑似表情包」智能视觉筛选，一键从聊天图片中剥离无意义斗图/熊猫头/动图
 //
 
 import SwiftUI
 
 enum MediaFilterType: String, CaseIterable, Identifiable {
     case all = "全部"
-    case images = "图片"
     case videos = "视频"
+    case images = "图片"
+    case memes = "疑似表情包"
     case gifs = "动图"
     case large = "大文件(>5MB)"
 
@@ -36,6 +39,11 @@ struct MediaGalleryView: View {
     @State private var isSelectionMode: Bool = false
     @State private var displayLimit: Int = 240
 
+    /// 缓存识别出的疑似表情包路径与理由（按需点击「疑似表情包」时异步扫描，不拖慢首次进入）
+    @State private var memeReasonsMap: [String: String] = [:]
+    @State private var isScanningMemes: Bool = false
+    @State private var hasScannedMemes: Bool = false
+
     private let columns = [
         GridItem(.flexible(), spacing: 3),
         GridItem(.flexible(), spacing: 3),
@@ -51,6 +59,8 @@ struct MediaGalleryView: View {
             base = mediaItems.filter { $0.mediaKind == .image }
         case .videos:
             base = mediaItems.filter { $0.mediaKind == .video }
+        case .memes:
+            base = mediaItems.filter { memeReasonsMap[$0.path] != nil }
         case .gifs:
             base = mediaItems.filter { $0.mediaKind == .gif }
         case .large:
@@ -72,13 +82,25 @@ struct MediaGalleryView: View {
             // 顶部筛选与多选控制条
             controlHeader
 
-            if filteredItems.isEmpty {
+            if filter == .memes && isScanningMemes {
                 VStack(spacing: 12) {
                     Spacer()
-                    Image(systemName: "photo.on.rectangle.angled")
+                    ProgressView()
+                        .scaleEffect(1.2)
+                    Text("正在视觉识别聊天缓存中的无意义表情包与斗图...")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 60)
+            } else if filteredItems.isEmpty {
+                VStack(spacing: 12) {
+                    Spacer()
+                    Image(systemName: filter == .memes ? "face.smiling" : "photo.on.rectangle.angled")
                         .font(.system(size: 42))
                         .foregroundColor(.secondary)
-                    Text("当前筛选条件下没有发现图片或视频缓存")
+                    Text(filter == .memes ? "未在当前缓存中检出明显表情包或斗图" : "当前筛选条件下没有发现图片或视频缓存")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                     Spacer()
@@ -93,6 +115,7 @@ struct MediaGalleryView: View {
                         ForEach(visibleSlice) { item in
                             MediaThumbnailCell(
                                 item: item,
+                                memeTag: filter == .memes ? memeReasonsMap[item.path] : nil,
                                 isSelected: selectedPaths.contains(item.path),
                                 isSelectionMode: isSelectionMode,
                                 onTapCell: {
@@ -141,14 +164,23 @@ struct MediaGalleryView: View {
                         Button(action: {
                             filter = type
                             displayLimit = 240
+                            if type == .memes && !hasScannedMemes && !isScanningMemes {
+                                runMemeDetection()
+                            }
                         }) {
-                            Text(type.rawValue)
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(filter == type ? Color.accentColor : Color(.secondarySystemGroupedBackground))
-                                .foregroundColor(filter == type ? .white : .primary)
-                                .cornerRadius(16)
+                            HStack(spacing: 4) {
+                                if type == .memes {
+                                    Image(systemName: "face.smiling.fill")
+                                        .font(.caption2)
+                                }
+                                Text(type.rawValue)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(filter == type ? Color.accentColor : Color(.secondarySystemGroupedBackground))
+                            .foregroundColor(filter == type ? .white : .primary)
+                            .cornerRadius(16)
                         }
                     }
                 }
@@ -203,6 +235,29 @@ struct MediaGalleryView: View {
         .background(Color(.systemGroupedBackground))
     }
 
+    private func runMemeDetection() {
+        isScanningMemes = true
+        let candidates = mediaItems.filter { $0.mediaKind == .image || $0.mediaKind == .gif }
+
+        Task {
+            var found: [String: String] = [:]
+            for item in candidates {
+                let thumb = await MediaPreviewService.shared.loadThumbnail(for: item, maxPixelSize: 64)
+                let eval = await Task.detached(priority: .userInitiated) {
+                    MemeDetectorEngine.evaluateCacheFile(item: item, thumbnail: thumb)
+                }.value
+                if eval.isMeme {
+                    found[item.path] = eval.reason
+                }
+            }
+            await MainActor.run {
+                self.memeReasonsMap = found
+                self.hasScannedMemes = true
+                self.isScanningMemes = false
+            }
+        }
+    }
+
     private var isAllFilteredSelected: Bool {
         let paths = filteredItems.map { $0.path }
         return !paths.isEmpty && paths.allSatisfy { selectedPaths.contains($0) }
@@ -230,20 +285,21 @@ struct MediaGalleryView: View {
     }
 }
 
-/// 单个媒体缩略图网格单元
-private struct MediaThumbnailCell: View {
+/// 单个媒体缩略图网格单元（含 QQ/微信视频缩略图、居中播放图标与时长标签）
+struct MediaThumbnailCell: View {
     let item: CacheFileItem
+    var memeTag: String? = nil
     let isSelected: Bool
     let isSelectionMode: Bool
     let onTapCell: () -> Void
     let onTapCheck: () -> Void
 
     @State private var thumbnail: UIImage?
+    @State private var durationText: String?
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .bottomLeading) {
-                // 缩略图背景
                 Color(.systemGray5)
 
                 if let thumbnail = thumbnail {
@@ -264,35 +320,59 @@ private struct MediaThumbnailCell: View {
                     .frame(width: geo.size.width, height: geo.size.width)
                 }
 
-                // 底部渐变信息条（体积 + 视频/GIF 标识）
+                // 视频居中半透明播放按钮（直观看清是视频）
+                if item.mediaKind == .video {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Image(systemName: "play.circle.fill")
+                                .font(.title2)
+                                .foregroundColor(.white.opacity(0.92))
+                                .shadow(color: .black.opacity(0.5), radius: 3)
+                            Spacer()
+                        }
+                        Spacer()
+                    }
+                }
+
+                // 底部渐变信息条（体积 + 视频时长 / GIF / 表情包依据）
                 LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.68)],
+                    colors: [Color.clear, Color.black.opacity(0.75)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 30)
+                .frame(height: memeTag != nil ? 38 : 30)
 
-                HStack(spacing: 4) {
-                    if item.mediaKind == .video {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 9))
-                    } else if item.mediaKind == .gif {
-                        Text("GIF")
-                            .font(.system(size: 8, weight: .bold))
-                            .padding(.horizontal, 3)
-                            .padding(.vertical, 1)
-                            .background(Color.purple.opacity(0.85))
-                            .cornerRadius(3)
+                VStack(alignment: .leading, spacing: 1) {
+                    if let tag = memeTag {
+                        Text(tag)
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundColor(.yellow)
+                            .lineLimit(1)
                     }
-                    Text(item.formattedSize)
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    Spacer()
+                    HStack(spacing: 4) {
+                        if item.mediaKind == .gif {
+                            Text("GIF")
+                                .font(.system(size: 8, weight: .bold))
+                                .padding(.horizontal, 3)
+                                .padding(.vertical, 1)
+                                .background(Color.purple.opacity(0.85))
+                                .cornerRadius(3)
+                        }
+                        Text(item.formattedSize)
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        Spacer()
+                        if let dur = durationText, !dur.isEmpty {
+                            Text(dur)
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        }
+                    }
+                    .foregroundColor(.white)
                 }
-                .foregroundColor(.white)
                 .padding(.horizontal, 5)
                 .padding(.bottom, 4)
 
-                // 选中高亮遮罩
                 if isSelected {
                     Color.accentColor.opacity(0.28)
                         .overlay(
@@ -301,7 +381,7 @@ private struct MediaThumbnailCell: View {
                         )
                 }
 
-                // 右上角勾选圆点（即使非多选模式也允许直接点右上角勾选，点击图主体直接看大图）
+                // 右上角勾选圆点
                 VStack {
                     HStack {
                         Spacer()
@@ -327,7 +407,10 @@ private struct MediaThumbnailCell: View {
         .clipped()
         .task(id: item.path) {
             if thumbnail == nil {
-                thumbnail = await MediaPreviewService.shared.loadThumbnail(for: item, maxPixelSize: 260)
+                thumbnail = await MediaPreviewService.shared.loadThumbnail(for: item, maxPixelSize: 280)
+            }
+            if item.mediaKind == .video && durationText == nil {
+                durationText = await MediaPreviewService.shared.loadFormattedDuration(for: item)
             }
         }
     }

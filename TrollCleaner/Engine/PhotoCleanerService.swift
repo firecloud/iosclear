@@ -1,0 +1,409 @@
+//
+//  PhotoCleanerService.swift
+//  TrollCleaner
+//
+//  系统相册扫描、分类汇总、重复图片/视频查重、缩略图加载与安全移入「最近删除」执行服务
+//
+
+import Foundation
+import UIKit
+import Photos
+import AVFoundation
+
+struct PhotoLibraryScanSnapshot {
+    let allAssets: [PhotoAssetItem]
+    let totalPhotosCount: Int
+    let totalVideosCount: Int
+    let totalLibraryBytes: Int64
+    let categories: [PhotoCategorySummary]
+    let duplicateImageGroups: [DuplicateMediaGroup]
+    let duplicateVideoGroups: [DuplicateMediaGroup]
+    let scannedDate: Date
+
+    var duplicateImageReclaimableBytes: Int64 {
+        duplicateImageGroups.reduce(0) { $0 + $1.reclaimableBytes }
+    }
+
+    var duplicateVideoReclaimableBytes: Int64 {
+        duplicateVideoGroups.reduce(0) { $0 + $1.reclaimableBytes }
+    }
+
+    var duplicateImageRedundantCount: Int {
+        duplicateImageGroups.reduce(0) { $0 + $1.redundantItems.count }
+    }
+
+    var duplicateVideoRedundantCount: Int {
+        duplicateVideoGroups.reduce(0) { $0 + $1.redundantItems.count }
+    }
+}
+
+final class PhotoCleanerService {
+    static let shared = PhotoCleanerService()
+
+    private let imageManager = PHCachingImageManager()
+    private let thumbCache = NSCache<NSString, UIImage>()
+
+    private init() {
+        thumbCache.countLimit = 600
+        thumbCache.totalCostLimit = 80 * 1024 * 1024
+    }
+
+    /// 请求完整相册读写权限（支持扫描分类与安全删除）
+    func requestAuthorization() async -> PHAuthorizationStatus {
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if current == .authorized || current == .limited {
+            return current
+        }
+        return await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+    }
+
+    /// 全量扫描系统相册：分类统计 + 重复图片 dHash 查重 + 重复视频查重
+    func scanPhotoLibrary(
+        sensitivity: DuplicateSensitivity,
+        onProgress: @escaping @Sendable (PhotoScanProgress) -> Void
+    ) async -> PhotoLibraryScanSnapshot {
+        return await Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self = self else {
+                return PhotoLibraryScanSnapshot(
+                    allAssets: [], totalPhotosCount: 0, totalVideosCount: 0, totalLibraryBytes: 0,
+                    categories: [], duplicateImageGroups: [], duplicateVideoGroups: [], scannedDate: Date()
+                )
+            }
+
+            onProgress(PhotoScanProgress(stageText: "正在读取系统相册目录...", progress: 0.05, detailText: "获取全部照片与视频列表"))
+
+            // 1. 预先获取特殊智能相簿的资产 ID 集合（屏幕录制、自拍、人像）
+            let screenRecordingIds = self.fetchAssetIdentifiers(subtype: .smartAlbumScreenRecordings)
+            let selfieIds = self.fetchAssetIdentifiers(subtype: .smartAlbumSelfPortraits)
+            let portraitIds = self.fetchAssetIdentifiers(subtype: .smartAlbumDepthEffect)
+
+            // 2. 拉取全量照片与视频
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            let fetchResult = PHAsset.fetchAssets(with: options)
+            let totalCount = fetchResult.count
+
+            var allItems: [PhotoAssetItem] = []
+            allItems.reserveCapacity(totalCount)
+
+            var photoItems: [PhotoAssetItem] = []
+            var videoItems: [PhotoAssetItem] = []
+            var largeVideos: [PhotoAssetItem] = []
+            var screenshots: [PhotoAssetItem] = []
+            var screenRecordings: [PhotoAssetItem] = []
+            var livePhotos: [PhotoAssetItem] = []
+            var bursts: [PhotoAssetItem] = []
+            var selfies: [PhotoAssetItem] = []
+            var portraits: [PhotoAssetItem] = []
+
+            var totalBytes: Int64 = 0
+            let largeVideoThreshold: Int64 = 50 * 1024 * 1024 // 50MB
+
+            for idx in 0..<totalCount {
+                if Task.isCancelled { break }
+                let asset = fetchResult.object(at: idx)
+                guard asset.mediaType == .image || asset.mediaType == .video else { continue }
+
+                let size = self.exactAssetFileSize(asset)
+                totalBytes += size
+
+                let isVideo = (asset.mediaType == .video)
+                let isScreenshot = asset.mediaSubtypes.contains(.photoScreenshot)
+                let isLive = asset.mediaSubtypes.contains(.photoLive)
+                let isBurst = asset.representsBurst || (asset.burstIdentifier != nil)
+
+                let item = PhotoAssetItem(
+                    id: asset.localIdentifier,
+                    asset: asset,
+                    isVideo: isVideo,
+                    fileSize: size,
+                    pixelWidth: asset.pixelWidth,
+                    pixelHeight: asset.pixelHeight,
+                    duration: asset.duration,
+                    creationDate: asset.creationDate ?? Date.distantPast,
+                    isScreenshot: isScreenshot,
+                    isLivePhoto: isLive,
+                    isBurst: isBurst
+                )
+
+                allItems.append(item)
+
+                if isVideo {
+                    videoItems.append(item)
+                    if size >= largeVideoThreshold {
+                        largeVideos.append(item)
+                    }
+                    if screenRecordingIds.contains(asset.localIdentifier) {
+                        screenRecordings.append(item)
+                    }
+                } else {
+                    photoItems.append(item)
+                    if isScreenshot { screenshots.append(item) }
+                    if isLive { livePhotos.append(item) }
+                    if isBurst { bursts.append(item) }
+                    if selfieIds.contains(asset.localIdentifier) { selfies.append(item) }
+                    if portraitIds.contains(asset.localIdentifier) { portraits.append(item) }
+                }
+
+                if idx % 150 == 0 || idx == totalCount - 1 {
+                    let p = 0.05 + 0.30 * (Double(idx + 1) / Double(max(1, totalCount)))
+                    onProgress(PhotoScanProgress(
+                        stageText: "正在统计相册分类与占用体积...",
+                        progress: p,
+                        detailText: "已扫描 \(idx + 1)/\(totalCount) 项 · 共 \(ByteFormatHelper.string(from: totalBytes))"
+                    ))
+                }
+            }
+
+            // 3. 计算所有图片的 64-bit dHash 进行重复/相似检测，同时完成「无意义表情包」视觉识别
+            var hashedPhotos: [PhotoDuplicateDetector.HashedPhoto] = []
+            hashedPhotos.reserveCapacity(photoItems.count)
+            var detectedMemes: [PhotoAssetItem] = []
+
+            let hashRequestOptions = PHImageRequestOptions()
+            hashRequestOptions.isSynchronous = true
+            hashRequestOptions.deliveryMode = .fastFormat
+            hashRequestOptions.resizeMode = .fast
+            hashRequestOptions.isNetworkAccessAllowed = false // 仅分析本地可用缩略图，不消耗流量卡顿
+
+            let hashTargetSize = CGSize(width: 48, height: 48)
+            for (idx, item) in photoItems.enumerated() {
+                if Task.isCancelled { break }
+                autoreleasepool {
+                    var thumbImg: UIImage?
+                    self.imageManager.requestImage(
+                        for: item.asset,
+                        targetSize: hashTargetSize,
+                        contentMode: .aspectFill,
+                        options: hashRequestOptions
+                    ) { img, _ in
+                        thumbImg = img
+                    }
+
+                    // 表情包多维视觉识别（动图 / 熊猫头 / 白底梗图 / 小尺寸方图 / 透明贴纸）
+                    let uti = PHAssetResource.assetResources(for: item.asset).first?.uniformTypeIdentifier
+                    let memeEval = MemeDetectorEngine.evaluatePhotoAsset(
+                        asset: item.asset,
+                        fileSize: item.fileSize,
+                        thumbnail: thumbImg,
+                        uniformTypeIdentifier: uti
+                    )
+                    if memeEval.isMeme {
+                        var memeItem = item
+                        memeItem.memeReason = memeEval.reason
+                        detectedMemes.append(memeItem)
+                    }
+
+                    if let img = thumbImg, let hash = PhotoDuplicateDetector.computeDHash(for: img) {
+                        let ratio = item.pixelHeight > 0 ? Double(item.pixelWidth) / Double(item.pixelHeight) : 1.0
+                        hashedPhotos.append(PhotoDuplicateDetector.HashedPhoto(
+                            item: item,
+                            hash: hash,
+                            aspectRatio: ratio
+                        ))
+                    }
+                }
+
+                if idx % 80 == 0 || idx == photoItems.count - 1 {
+                    let p = 0.35 + 0.45 * (Double(idx + 1) / Double(max(1, photoItems.count)))
+                    onProgress(PhotoScanProgress(
+                        stageText: "正在查重图片并识别无意义表情包...",
+                        progress: p,
+                        detailText: "已分析 \(idx + 1)/\(photoItems.count) 张 · 发现疑似表情包 \(detectedMemes.count) 张"
+                    ))
+                }
+            }
+
+            onProgress(PhotoScanProgress(stageText: "正在聚类重复与相似图片...", progress: 0.83, detailText: "比对 \(hashedPhotos.count) 张图片指纹"))
+            let dupImages = PhotoDuplicateDetector.clusterDuplicateImages(
+                hashedPhotos,
+                maxHammingDistance: sensitivity.imageHammingThreshold
+            )
+
+            // 4. 计算视频封面 dHash 并进行重复视频检测
+            var hashedVideos: [PhotoDuplicateDetector.HashedVideo] = []
+            hashedVideos.reserveCapacity(videoItems.count)
+
+            for (idx, item) in videoItems.enumerated() {
+                if Task.isCancelled { break }
+                autoreleasepool {
+                    var posterImg: UIImage?
+                    self.imageManager.requestImage(
+                        for: item.asset,
+                        targetSize: hashTargetSize,
+                        contentMode: .aspectFill,
+                        options: hashRequestOptions
+                    ) { img, _ in
+                        posterImg = img
+                    }
+                    let hash = posterImg.flatMap { PhotoDuplicateDetector.computeDHash(for: $0) }
+                    hashedVideos.append(PhotoDuplicateDetector.HashedVideo(item: item, posterHash: hash))
+                }
+
+                if idx % 30 == 0 || idx == videoItems.count - 1 {
+                    let p = 0.85 + 0.12 * (Double(idx + 1) / Double(max(1, videoItems.count)))
+                    onProgress(PhotoScanProgress(
+                        stageText: "正在比对重复视频...",
+                        progress: p,
+                        detailText: "已分析 \(idx + 1)/\(videoItems.count) 条视频"
+                    ))
+                }
+            }
+
+            let dupVideos = PhotoDuplicateDetector.clusterDuplicateVideos(
+                hashedVideos,
+                maxHammingDistance: sensitivity.videoHammingThreshold
+            )
+
+            // 5. 组装分类汇总（各分类按体积降序排列，最占空间的排前面）
+            func makeSummary(_ type: PhotoCategoryType, _ list: [PhotoAssetItem]) -> PhotoCategorySummary {
+                let sorted = list.sorted { $0.fileSize > $1.fileSize }
+                let sum = sorted.reduce(Int64(0)) { $0 + $1.fileSize }
+                return PhotoCategorySummary(type: type, items: sorted, totalSize: sum)
+            }
+
+            let categories: [PhotoCategorySummary] = [
+                makeSummary(.memes, detectedMemes),
+                makeSummary(.largeVideos, largeVideos),
+                makeSummary(.allVideos, videoItems),
+                makeSummary(.screenshots, screenshots),
+                makeSummary(.screenRecordings, screenRecordings),
+                makeSummary(.livePhotos, livePhotos),
+                makeSummary(.bursts, bursts),
+                makeSummary(.selfies, selfies),
+                makeSummary(.portraits, portraits),
+                makeSummary(.allPhotos, photoItems)
+            ]
+
+            onProgress(PhotoScanProgress(stageText: "相册扫描完成", progress: 1.0, detailText: "共 \(allItems.count) 项"))
+
+            return PhotoLibraryScanSnapshot(
+                allAssets: allItems,
+                totalPhotosCount: photoItems.count,
+                totalVideosCount: videoItems.count,
+                totalLibraryBytes: totalBytes,
+                categories: categories,
+                duplicateImageGroups: dupImages,
+                duplicateVideoGroups: dupVideos,
+                scannedDate: Date()
+            )
+        }.value
+    }
+
+    /// 安全删除指定的相册照片/视频（调用 iOS 官方接口移入「最近删除」，30 天内可找回）
+    func deleteAssets(_ items: [PhotoAssetItem]) async throws -> (deletedIds: Set<String>, freedBytes: Int64) {
+        guard !items.isEmpty else { return ([], 0) }
+        let phAssets = items.map { $0.asset }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.deleteAssets(phAssets as NSFastEnumeration)
+        }
+        let ids = Set(items.map { $0.id })
+        let freed = items.reduce(Int64(0)) { $0 + $1.fileSize }
+        return (ids, freed)
+    }
+
+    /// 异步加载相册资产缩略图（带缓存）
+    func loadThumbnail(for item: PhotoAssetItem, targetPixelSize: CGFloat = 260) async -> UIImage? {
+        let key = "\(item.id)_\(Int(targetPixelSize))" as NSString
+        if let cached = thumbCache.object(forKey: key) {
+            return cached
+        }
+
+        return await withCheckedContinuation { continuation in
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .opportunistic
+            options.resizeMode = .fast
+            options.isNetworkAccessAllowed = true
+
+            var didResume = false
+            imageManager.requestImage(
+                for: item.asset,
+                targetSize: CGSize(width: targetPixelSize, height: targetPixelSize),
+                contentMode: .aspectFill,
+                options: options
+            ) { [weak self] img, info in
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                let isError = (info?[PHImageErrorKey] != nil)
+                let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+
+                if let image = img, !isDegraded {
+                    self?.thumbCache.setObject(image, forKey: key)
+                    if !didResume {
+                        didResume = true
+                        continuation.resume(returning: image)
+                    }
+                } else if (isError || isCancelled || img == nil) && !didResume {
+                    didResume = true
+                    continuation.resume(returning: img)
+                }
+            }
+        }
+    }
+
+    /// 异步加载相册高清原图
+    func loadHighResImage(for item: PhotoAssetItem) async -> UIImage? {
+        await withCheckedContinuation { continuation in
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .highQualityFormat
+            options.resizeMode = .exact
+            options.isNetworkAccessAllowed = true
+
+            var didResume = false
+            imageManager.requestImage(
+                for: item.asset,
+                targetSize: CGSize(width: 2200, height: 2200),
+                contentMode: .aspectFit,
+                options: options
+            ) { img, _ in
+                if !didResume {
+                    didResume = true
+                    continuation.resume(returning: img)
+                }
+            }
+        }
+    }
+
+    /// 异步加载相册视频 AVPlayerItem
+    func loadPlayerItem(for item: PhotoAssetItem) async -> AVPlayerItem? {
+        await withCheckedContinuation { continuation in
+            let options = PHVideoRequestOptions()
+            options.deliveryMode = .automatic
+            options.isNetworkAccessAllowed = true
+
+            var didResume = false
+            imageManager.requestPlayerItem(forVideo: item.asset, options: options) { playerItem, _ in
+                if !didResume {
+                    didResume = true
+                    continuation.resume(returning: playerItem)
+                }
+            }
+        }
+    }
+
+    // MARK: - 内部辅助方法
+
+    private func fetchAssetIdentifiers(subtype: PHAssetCollectionSubtype) -> Set<String> {
+        var ids = Set<String>()
+        let collections = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil)
+        guard let collection = collections.firstObject else { return ids }
+        let assets = PHAsset.fetchAssets(in: collection, options: nil)
+        assets.enumerateObjects { asset, _, _ in
+            ids.insert(asset.localIdentifier)
+        }
+        return ids
+    }
+
+    /// 精确读取 PHAsset 占用的真实字节大小（支持 Live Photo 双资源叠加）
+    private func exactAssetFileSize(_ asset: PHAsset) -> Int64 {
+        let resources = PHAssetResource.assetResources(for: asset)
+        var total: Int64 = 0
+        for res in resources {
+            if let unsignedInt64 = res.value(forKey: "fileSize") as? CLong {
+                total += Int64(unsignedInt64)
+            } else if let num = res.value(forKey: "fileSize") as? NSNumber {
+                total += num.int64Value
+            }
+        }
+        return total
+    }
+}

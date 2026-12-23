@@ -31,3 +31,15 @@
 
 ### 加速 CI 依赖安装（预编译 XcodeGen + Procursus ldid）
 - 在 `macos-15-intel` 上 `brew install xcodegen` 触发从源码编译耗时过长，改为直接下载官方预编译 `XcodeGen 2.49.1` 与 `Procursus ldid v2.1.5-procursus8`，数秒内完成环境就绪。
+
+### 编译成功与成品交付
+- GitHub Actions Run `51261169874`（commit `dde4430`）全步骤成功通过。
+- `ldid -e` 验证已正确嵌入 `platform-application`、`com.apple.private.security.no-sandbox`、`com.apple.private.security.storage.AppDataContainers`、`com.apple.private.MobileContainerManager.allowed` 等全部巨魔无沙盒权限。
+- 已发布 GitHub Release `v1.0.0` 并将 `TrollCleaner-v1.0.0-iOS15-TrollStore.tipa` 与 `TrollCleaner-v1.0.0-iOS15-TrollStore.ipa`（SHA-256: `6d5ffcf807c86072c922dce7d7d233ed67e3012c993581c142265a2a913007f3`）同步拉取到本地 `dist/` 目录。
+
+### v1.1.0 功能升级：相册分类清理 + 重复图片/视频去重 + 无意义表情包识别 + QQ/微信视频缩略图增强
+- 新增 `PhotoCleanerModels.swift`、`PhotoDuplicateDetector.swift`（64-bit dHash + 4×16-bit Multi-Index 图片查重 + 时长分桶与关键帧视频查重）、`PhotoCleanerService.swift`、`PhotoCleanerViewModel.swift`。
+- 新增 `MemeDetectorEngine.swift`：纯本地多维视觉表情包识别引擎（GIF/WebP 动图 + 透明贴纸 + 白底/黑白熊猫头像素占比 + 低色彩丰富度 + 无相机 EXIF 小尺寸方图），同时支持相册分类与 QQ/微信媒体画廊「疑似表情包」一键筛选。
+- 新增 `PhotoCleanerView.swift`、`DuplicateGroupListView.swift`、`PhotoCategoryDetailView.swift`、`PhotoAssetPreviewSheet.swift`，并在主 TabBar 与首页接入「相册清理」入口。
+- 升级 `MediaPreviewService.swift`、`MediaGalleryView.swift`、`MediaPreviewSheet.swift`、`DirectoryBrowserView.swift`、`AppDetailView.swift`：为 QQ/微信视频提供伴生封面 + 零拷贝软链 + 0644 临时抓帧三重缩略图保障，视频缩略图直接呈现封面、播放角标与时长，聊天视频/图片分类默认大图网格浏览。
+- 版本号升级至 `v1.1.0`，推送 GitHub Actions 自动编译打包并发布 `v1.1.0` Release。

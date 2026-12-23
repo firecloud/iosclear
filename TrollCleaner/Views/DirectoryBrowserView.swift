@@ -221,6 +221,7 @@ struct FileItemRowView: View {
     let onTapPreview: () -> Void
 
     @State private var miniThumb: UIImage?
+    @State private var videoDuration: String?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -239,32 +240,46 @@ struct FileItemRowView: View {
             .buttonStyle(.plain)
             .disabled(!item.isDeletable)
 
-            // 缩略图或类型图标（点击即可全屏看图/播视频/看详情）
+            // 放大清晰的缩略图（QQ/微信视频直接呈现封面画面与时长）
             Button(action: onTapPreview) {
                 HStack(spacing: 10) {
-                    ZStack {
+                    ZStack(alignment: .bottomTrailing) {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(item.mediaKind.badgeColor.opacity(0.14))
-                            .frame(width: 44, height: 44)
+                            .frame(width: 58, height: 58)
 
                         if let thumb = miniThumb {
                             Image(uiImage: thumb)
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
-                                .frame(width: 44, height: 44)
+                                .frame(width: 58, height: 58)
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .overlay(
                                     Group {
                                         if item.mediaKind == .video {
                                             Image(systemName: "play.circle.fill")
-                                                .foregroundColor(.white)
+                                                .font(.title3)
+                                                .foregroundColor(.white.opacity(0.92))
                                                 .shadow(radius: 2)
                                         }
                                     }
                                 )
                         } else {
                             Image(systemName: item.mediaKind.systemIcon)
+                                .font(.title3)
                                 .foregroundColor(item.mediaKind.badgeColor)
+                                .frame(width: 58, height: 58)
+                        }
+
+                        if let dur = videoDuration, !dur.isEmpty {
+                            Text(dur)
+                                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.black.opacity(0.72))
+                                .foregroundColor(.white)
+                                .cornerRadius(3)
+                                .padding(3)
                         }
                     }
 
@@ -308,7 +323,10 @@ struct FileItemRowView: View {
         .padding(.vertical, 2)
         .task(id: item.path) {
             if item.mediaKind.isVisualMedia && miniThumb == nil {
-                miniThumb = await MediaPreviewService.shared.loadThumbnail(for: item, maxPixelSize: 120)
+                miniThumb = await MediaPreviewService.shared.loadThumbnail(for: item, maxPixelSize: 180)
+            }
+            if item.mediaKind == .video && videoDuration == nil {
+                videoDuration = await MediaPreviewService.shared.loadFormattedDuration(for: item)
             }
         }
     }

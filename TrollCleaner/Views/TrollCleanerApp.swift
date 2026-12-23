@@ -10,10 +10,11 @@ import SwiftUI
 @main
 struct TrollCleanerApp: App {
     @StateObject private var viewModel = CleanerViewModel()
+    @StateObject private var photoViewModel = PhotoCleanerViewModel()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        // 启动时清理上次可能遗留的预览软链
+        // 启动时清理上次可能遗留的预览软链与临时视频副本
         MediaPreviewService.shared.clearTemporaryFiles()
     }
 
@@ -21,6 +22,7 @@ struct TrollCleanerApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(viewModel)
+                .environmentObject(photoViewModel)
                 .onChange(of: scenePhase) { newPhase in
                     if newPhase == .background {
                         MediaPreviewService.shared.clearTemporaryFiles()
