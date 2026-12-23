@@ -16,3 +16,6 @@
 - 新增全套 SwiftUI 交互界面：`CleanerViewModel.swift`、`DashboardView.swift`、`AppListView.swift`、`AppDetailView.swift`、`MediaGalleryView.swift`、`MediaPreviewSheet.swift`、`DirectoryBrowserView.swift`、`SettingsAndInfoView.swift` 及配套组件。
 - 修复 `DirectoryBrowserView.swift` 中 `.monospaced()` 兼容 iOS 15 写法（改为 `.font(.system(.caption, design: .monospaced))`）。
 - 新增 `.github/workflows/build.yml`，使用 macOS runner + XcodeGen + xcodebuild + ldid 自动编译、注入巨魔权限并产出 `.tipa` 和 `.ipa` 安装包。
+
+### 修复 GitHub Actions Runner
+- `macos-14` 已停止支持，将 `.github/workflows/build.yml` 中的 `runs-on` 更新为 `macos-latest` 并重新推送触发编译。

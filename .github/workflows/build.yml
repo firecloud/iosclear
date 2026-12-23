@@ -11,7 +11,7 @@ permissions:
 jobs:
   build-ios:
     name: Compile & Sign for TrollStore (iOS 15+)
-    runs-on: macos-14
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
