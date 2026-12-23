@@ -61,7 +61,7 @@ struct SettingsAndInfoView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("1.1.0 (iOS 15+ TrollStore)")
+                        Text("1.2.0 (iOS 15+ TrollStore)")
                             .foregroundColor(.secondary)
                     }
                     HStack {

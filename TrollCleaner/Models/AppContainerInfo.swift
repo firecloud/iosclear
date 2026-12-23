@@ -102,49 +102,162 @@ struct AppContainerInfo: Identifiable, Hashable {
     }
 }
 
-/// 单个 App 深度扫描后的完整分类结果
+/// 单个 App 深度扫描后的完整分类结果（所有聚合统计在后台扫描阶段一次性预计算，主线程访问永远 O(1)）
 struct AppDeepScanResult {
     let app: AppContainerInfo
     let allFiles: [CacheFileItem]
     let scannedDate: Date
     let scannedFileCount: Int
 
-    /// 按业务分类聚合的文件列表
-    var categorizedGroups: [CategoryGroup] {
-        let grouped = Dictionary(grouping: allFiles, by: { $0.category })
-        return grouped.map { (cat, items) in
-            let sorted = items.sorted { $0.size > $1.size }
-            let total = sorted.reduce(Int64(0)) { $0 + $1.size }
-            return CategoryGroup(category: cat, items: sorted, totalSize: total)
+    /// 预计算的高速索引与统计（避免主线程每次点击勾选重复遍历数万文件）
+    let categorizedGroups: [CategoryGroup]
+    let visualMediaItems: [CacheFileItem]
+    let safeCacheItems: [CacheFileItem]
+    let totalSize: Int64
+    let cleanableSize: Int64
+    let safeCacheSize: Int64
+    let fileByPath: [String: CacheFileItem]
+
+    init(app: AppContainerInfo, allFiles: [CacheFileItem], scannedDate: Date, scannedFileCount: Int) {
+        self.app = app
+        self.allFiles = allFiles
+        self.scannedDate = scannedDate
+        self.scannedFileCount = scannedFileCount
+
+        var total: Int64 = 0
+        var cleanable: Int64 = 0
+        var safeSize: Int64 = 0
+        var visuals: [CacheFileItem] = []
+        var safes: [CacheFileItem] = []
+        var lookup: [String: CacheFileItem] = [:]
+        var groupMap: [CacheCategory: [CacheFileItem]] = [:]
+
+        lookup.reserveCapacity(allFiles.count)
+        visuals.reserveCapacity(min(allFiles.count, 2048))
+
+        for file in allFiles {
+            total += file.size
+            lookup[file.path] = file
+            groupMap[file.category, default: []].append(file)
+            if file.isDeletable {
+                cleanable += file.size
+                if file.mediaKind.isVisualMedia {
+                    visuals.append(file)
+                }
+                if file.safetyLevel == .safe {
+                    safes.append(file)
+                    safeSize += file.size
+                }
+            }
         }
-        .sorted { lhs, rhs in
+
+        self.totalSize = total
+        self.cleanableSize = cleanable
+        self.safeCacheSize = safeSize
+        self.visualMediaItems = visuals
+        self.safeCacheItems = safes
+        self.fileByPath = lookup
+        self.categorizedGroups = groupMap.map { (cat, items) in
+            let sorted = items.sorted { $0.size > $1.size }
+            let sum = sorted.reduce(Int64(0)) { $0 + $1.size }
+            return CategoryGroup(category: cat, items: sorted, totalSize: sum)
+        }.sorted { lhs, rhs in
             if lhs.category == .protectedData { return false }
             if rhs.category == .protectedData { return true }
             if lhs.totalSize != rhs.totalSize { return lhs.totalSize > rhs.totalSize }
             return lhs.category.sortOrder < rhs.category.sortOrder
         }
     }
+}
 
-    /// 所有可视媒体文件（图片、GIF、视频）
-    var visualMediaItems: [CacheFileItem] {
-        allFiles.filter { $0.mediaKind.isVisualMedia && $0.isDeletable }
+/// 高性能 O(1) 增量勾选管理器（彻底根治数万文件下点选打勾卡顿问题）
+@MainActor
+final class CacheSelectionStore: ObservableObject {
+    @Published private(set) var selectedPaths: Set<String> = []
+    @Published private(set) var selectedCount: Int = 0
+    @Published private(set) var selectedBytes: Int64 = 0
+
+    /// 缓存已选文件路径到体积的映射，确保 O(1) 精准扣减
+    private var sizeByPath: [String: Int64] = [:]
+
+    func contains(_ path: String) -> Bool {
+        selectedPaths.contains(path)
     }
 
-    /// 安全一键可清文件
-    var safeCacheItems: [CacheFileItem] {
-        allFiles.filter { $0.safetyLevel == .safe }
+    func toggle(_ item: CacheFileItem) {
+        guard item.isDeletable else { return }
+        if selectedPaths.contains(item.path) {
+            selectedPaths.remove(item.path)
+            let removedSize = sizeByPath.removeValue(forKey: item.path) ?? item.size
+            selectedBytes = max(0, selectedBytes - removedSize)
+            selectedCount = selectedPaths.count
+        } else {
+            selectedPaths.insert(item.path)
+            sizeByPath[item.path] = item.size
+            selectedBytes += item.size
+            selectedCount = selectedPaths.count
+        }
     }
 
-    var totalSize: Int64 {
-        allFiles.reduce(0) { $0 + $1.size }
+    func selectMany(_ items: [CacheFileItem]) {
+        var addedBytes: Int64 = 0
+        var changed = false
+        for item in items where item.isDeletable {
+            if !selectedPaths.contains(item.path) {
+                selectedPaths.insert(item.path)
+                sizeByPath[item.path] = item.size
+                addedBytes += item.size
+                changed = true
+            }
+        }
+        if changed {
+            selectedBytes += addedBytes
+            selectedCount = selectedPaths.count
+        }
     }
 
-    var cleanableSize: Int64 {
-        allFiles.filter { $0.isDeletable }.reduce(0) { $0 + $1.size }
+    func deselectMany(_ items: [CacheFileItem]) {
+        var removedBytes: Int64 = 0
+        var changed = false
+        for item in items {
+            if selectedPaths.remove(item.path) != nil {
+                let s = sizeByPath.removeValue(forKey: item.path) ?? item.size
+                removedBytes += s
+                changed = true
+            }
+        }
+        if changed {
+            selectedBytes = max(0, selectedBytes - removedBytes)
+            selectedCount = selectedPaths.count
+        }
     }
 
-    var safeCacheSize: Int64 {
-        safeCacheItems.reduce(0) { $0 + $1.size }
+    func removeDeletedPaths(_ paths: Set<String>) {
+        var removedBytes: Int64 = 0
+        var changed = false
+        for p in paths {
+            if selectedPaths.remove(p) != nil {
+                removedBytes += sizeByPath.removeValue(forKey: p) ?? 0
+                changed = true
+            }
+        }
+        if changed {
+            selectedBytes = max(0, selectedBytes - removedBytes)
+            selectedCount = selectedPaths.count
+        }
+    }
+
+    func clearAll() {
+        guard !selectedPaths.isEmpty else { return }
+        selectedPaths.removeAll()
+        sizeByPath.removeAll()
+        selectedCount = 0
+        selectedBytes = 0
+    }
+
+    /// 仅在最终点击「确认删除」时 O(k) 取出已勾选对象
+    func resolvedItems(from lookup: [String: CacheFileItem]) -> [CacheFileItem] {
+        selectedPaths.compactMap { lookup[$0] }.filter { $0.isDeletable }
     }
 }
 

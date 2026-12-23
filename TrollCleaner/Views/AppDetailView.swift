@@ -2,13 +2,14 @@
 //  AppDetailView.swift
 //  TrollCleaner
 //
-//  单个应用的深度分析与清理控制台：
-//  - 三大视图自由切换：1.「分类清理」 2.「媒体画廊（看图片/播视频）」 3.「目录浏览」
-//  - 支持一键勾选全部安全缓存、按分类细选、多选媒体清理、保护区防误删
-//  - 底部悬浮实时统计选中体积，一键确认安全清理
+//  单个应用的深度分析与清理控制台（v1.2.0 极速响应重构版）：
+//  - 勾选状态彻底交由 O(1) 增量 CacheSelectionStore 管理，微信/QQ 十万级文件下点选图片/视频毫秒级打勾零卡顿
+//  - 底部清理条独立为 FloatingCleanBar 子视图，勾选变动不再重绘整个父界面
+//  - 分类详情页缓存筛选结果，聊天视频与聊天图片默认 3 列大图缩略图网格浏览
 //
 
 import SwiftUI
+import UIKit
 
 enum AppDetailTab: String, CaseIterable, Identifiable {
     case categories = "分类清理"
@@ -29,49 +30,40 @@ struct AppDetailView: View {
     @State private var progressInfo = DeepScanProgress(scannedCount: 0, totalBytesFound: 0, visualMediaCount: 0, currentDirectory: "准备扫描...")
     @State private var scanTask: Task<Void, Never>?
 
-    @State private var selectedPaths: Set<String> = []
+    /// 使用 @State 持有 O(1) 勾选存储引用，使 AppDetailView 本身不订阅勾选频繁变动（点选时父视图 0 次重绘！）
+    @State private var selection = CacheSelectionStore()
+
     @State private var previewItem: CacheFileItem?
-    @State private var showCleanConfirm: Bool = false
     @State private var isCleaning: Bool = false
     @State private var cleanSummaryMessage: String?
-
-    private var selectedItems: [CacheFileItem] {
-        guard let result = scanResult else { return [] }
-        return result.allFiles.filter { selectedPaths.contains($0.path) && $0.isDeletable }
-    }
-
-    private var selectedTotalBytes: Int64 {
-        selectedItems.reduce(0) { $0 + $1.size }
-    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
-                // 顶部应用概要卡片 + 三段视图切换
                 headerSummarySection
 
-                // 主内容区
                 if isScanning {
                     scanningPlaceholder
                 } else if let result = scanResult {
                     switch selectedTab {
                     case .categories:
-                        categoryListView(result: result)
+                        CategoryListTabView(
+                            result: result,
+                            selection: selection,
+                            onJumpToGallery: { selectedTab = .mediaGallery },
+                            onPreview: { item in previewItem = item }
+                        )
                     case .mediaGallery:
                         MediaGalleryView(
                             mediaItems: result.visualMediaItems,
-                            selectedPaths: $selectedPaths,
-                            onPreview: { item in
-                                previewItem = item
-                            }
+                            selection: selection,
+                            onPreview: { item in previewItem = item }
                         )
                     case .directory:
                         DirectoryBrowserView(
                             allFiles: result.allFiles,
-                            selectedPaths: $selectedPaths,
-                            onPreview: { item in
-                                previewItem = item
-                            }
+                            selection: selection,
+                            onPreview: { item in previewItem = item }
                         )
                     }
                 } else {
@@ -80,9 +72,17 @@ struct AppDetailView: View {
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
 
-            // 底部悬浮清理栏
             if scanResult != nil && !isScanning {
-                floatingCleanBar
+                FloatingCleanBar(
+                    selection: selection,
+                    isCleaning: isCleaning,
+                    onConfirmClean: {
+                        if let result = scanResult {
+                            let items = selection.resolvedItems(from: result.fileByPath)
+                            executeClean(items: items)
+                        }
+                    }
+                )
             }
         }
         .navigationTitle(app.displayName)
@@ -98,7 +98,6 @@ struct AppDetailView: View {
         .onAppear {
             if let cached = viewModel.deepScanCache[app.bundleIdentifier] {
                 self.scanResult = cached
-                // 对 QQ/微信等社交 App，若已识别出大量图片视频，默认突出画廊提示
             } else {
                 startDeepScan(forceRefresh: false)
             }
@@ -110,18 +109,6 @@ struct AppDetailView: View {
             MediaPreviewSheet(item: item) { deletedItem in
                 executeClean(items: [deletedItem])
             }
-        }
-        .confirmationDialog(
-            "确认清理选中的 \(selectedItems.count) 个文件？",
-            isPresented: $showCleanConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("确认删除并释放 \(ByteFormatHelper.string(from: selectedTotalBytes))", role: .destructive) {
-                executeClean(items: selectedItems)
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("核心数据库与账号配置已自动锁定保护，仅删除您勾选的可清理文件。删除后无法恢复。")
         }
         .alert("清理完成", isPresented: Binding(
             get: { cleanSummaryMessage != nil },
@@ -192,8 +179,7 @@ struct AppDetailView: View {
     private var scanningPlaceholder: some View {
         VStack(spacing: 16) {
             Spacer()
-            ProgressView()
-                .scaleEffect(1.3)
+            ProgressView().scaleEffect(1.3)
             Text("正在穿透识别容器与无后缀图片/视频...")
                 .font(.headline)
             VStack(spacing: 6) {
@@ -214,14 +200,142 @@ struct AppDetailView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: - 分类清理视图
+    // MARK: - 扫描与清理逻辑
 
-    private func categoryListView(result: AppDeepScanResult) -> some View {
+    private func startDeepScan(forceRefresh: Bool) {
+        if !forceRefresh, let cached = viewModel.deepScanCache[app.bundleIdentifier] {
+            self.scanResult = cached
+            return
+        }
+
+        scanTask?.cancel()
+        isScanning = true
+        selection.clearAll()
+        progressInfo = DeepScanProgress(scannedCount: 0, totalBytesFound: 0, visualMediaCount: 0, currentDirectory: "正在打开容器...")
+
+        scanTask = Task {
+            let result = await ContainerScanner.shared.deepScan(app: app) { progress in
+                Task { @MainActor in
+                    self.progressInfo = progress
+                }
+            }
+            if !Task.isCancelled {
+                self.scanResult = result
+                self.isScanning = false
+                viewModel.updateDeepScanResult(result)
+            }
+        }
+    }
+
+    private func executeClean(items: [CacheFileItem]) {
+        guard !items.isEmpty else { return }
+        isCleaning = true
+
+        Task {
+            let report = await CleanerService.shared.deleteFiles(items)
+            await MainActor.run {
+                isCleaning = false
+                selection.removeDeletedPaths(report.deletedPaths)
+
+                viewModel.recordCleanedFiles(for: app.bundleIdentifier, report: report)
+                if let updated = viewModel.deepScanCache[app.bundleIdentifier] {
+                    self.scanResult = updated
+                }
+
+                var msg = "成功清理 \(report.deletedCount) 个文件，释放空间 \(ByteFormatHelper.string(from: report.freedBytes))。"
+                if report.skippedProtectedCount > 0 {
+                    msg += "\n已自动保护跳过 \(report.skippedProtectedCount) 个核心数据文件。"
+                }
+                if report.failedCount > 0 {
+                    msg += "\n另有 \(report.failedCount) 个文件被系统占用未能删除：\(report.firstErrorMessage ?? "权限受限")"
+                }
+                cleanSummaryMessage = msg
+            }
+        }
+    }
+}
+
+/// 独立的底部悬浮清理栏（仅自己监听 CacheSelectionStore 增量计数与确认弹窗，0 毫秒响应）
+private struct FloatingCleanBar: View {
+    @ObservedObject var selection: CacheSelectionStore
+    let isCleaning: Bool
+    let onConfirmClean: () -> Void
+
+    @State private var showCleanConfirm: Bool = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(selection.selectedCount == 0 ? "请选择需要清理的缓存" : "已选 \(selection.selectedCount) 项")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Text(ByteFormatHelper.string(from: selection.selectedBytes))
+                    .font(.headline.weight(.bold))
+                    .foregroundColor(selection.selectedCount == 0 ? .secondary : .orange)
+            }
+
+            Spacer()
+
+            if selection.selectedCount > 0 {
+                Button("清空勾选") {
+                    selection.clearAll()
+                }
+                .font(.caption.weight(.medium))
+                .foregroundColor(.secondary)
+            }
+
+            Button(action: { showCleanConfirm = true }) {
+                HStack(spacing: 6) {
+                    if isCleaning {
+                        ProgressView().tint(.white).scaleEffect(0.8)
+                    } else {
+                        Image(systemName: "trash.fill")
+                    }
+                    Text(isCleaning ? "清理中..." : "立即清理")
+                        .fontWeight(.semibold)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 11)
+                .background(selection.selectedCount == 0 || isCleaning ? Color.gray : Color.red)
+                .foregroundColor(.white)
+                .cornerRadius(12)
+            }
+            .disabled(selection.selectedCount == 0 || isCleaning)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial)
+        .overlay(Divider(), alignment: .top)
+        .confirmationDialog(
+            "确认清理选中的 \(selection.selectedCount) 个文件？",
+            isPresented: $showCleanConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("确认删除并释放 \(ByteFormatHelper.string(from: selection.selectedBytes))", role: .destructive) {
+                onConfirmClean()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("核心数据库与账号配置已自动锁定保护，仅删除您勾选的可清理文件。删除后无法恢复。")
+        }
+    }
+}
+
+/// 独立的分类列表页签视图
+private struct CategoryListTabView: View {
+    let result: AppDeepScanResult
+    @ObservedObject var selection: CacheSelectionStore
+    let onJumpToGallery: () -> Void
+    let onPreview: (CacheFileItem) -> Void
+
+    var body: some View {
         List {
-            // 快捷操作卡片：一键选中全部安全缓存 / 直达图片视频画廊
             Section {
                 HStack(spacing: 10) {
-                    Button(action: { selectAllSafeCache(result: result) }) {
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        selection.selectMany(result.safeCacheItems)
+                    }) {
                         HStack(spacing: 6) {
                             Image(systemName: "checkmark.seal.fill")
                             VStack(alignment: .leading, spacing: 1) {
@@ -241,7 +355,7 @@ struct AppDetailView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button(action: { selectedTab = .mediaGallery }) {
+                    Button(action: onJumpToGallery) {
                         HStack(spacing: 6) {
                             Image(systemName: "photo.on.rectangle.angled")
                             VStack(alignment: .leading, spacing: 1) {
@@ -264,16 +378,14 @@ struct AppDetailView: View {
                 .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             }
 
-            // 业务分类列表
             Section(header: Text("按内容分类（点击分类可查看每个文件并预览）")) {
                 ForEach(result.categorizedGroups) { group in
                     NavigationLink(destination: CategoryDetailFileListView(
                         group: group,
-                        selectedPaths: $selectedPaths,
-                        onPreview: { item in previewItem = item }
+                        selection: selection,
+                        onPreview: onPreview
                     )) {
                         HStack(spacing: 12) {
-                            // 左侧快捷勾选分类（保护区锁定不可勾）
                             Button(action: { toggleCategorySelection(group) }) {
                                 Image(systemName: categoryCheckIcon(group))
                                     .font(.title3)
@@ -307,7 +419,6 @@ struct AppDetailView: View {
                 }
             }
 
-            // 底部留白避免遮挡
             Section {
                 Color.clear.frame(height: 64)
                     .listRowBackground(Color.clear)
@@ -316,146 +427,42 @@ struct AppDetailView: View {
         .listStyle(.insetGrouped)
     }
 
-    // MARK: - 底部悬浮清理栏
-
-    private var floatingCleanBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(selectedItems.isEmpty ? "请选择需要清理的缓存" : "已选 \(selectedItems.count) 项")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Text(ByteFormatHelper.string(from: selectedTotalBytes))
-                    .font(.headline.weight(.bold))
-                    .foregroundColor(selectedItems.isEmpty ? .secondary : .orange)
-            }
-
-            Spacer()
-
-            if !selectedPaths.isEmpty {
-                Button("清空勾选") {
-                    selectedPaths.removeAll()
-                }
-                .font(.caption.weight(.medium))
-                .foregroundColor(.secondary)
-            }
-
-            Button(action: { showCleanConfirm = true }) {
-                HStack(spacing: 6) {
-                    if isCleaning {
-                        ProgressView().tint(.white).scaleEffect(0.8)
-                    } else {
-                        Image(systemName: "trash.fill")
-                    }
-                    Text(isCleaning ? "清理中..." : "立即清理")
-                        .fontWeight(.semibold)
-                }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 11)
-                .background(selectedItems.isEmpty || isCleaning ? Color.gray : Color.red)
-                .foregroundColor(.white)
-                .cornerRadius(12)
-            }
-            .disabled(selectedItems.isEmpty || isCleaning)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(.ultraThinMaterial)
-        .overlay(Divider(), alignment: .top)
-    }
-
-    // MARK: - 扫描与清理业务逻辑
-
-    private func startDeepScan(forceRefresh: Bool) {
-        if !forceRefresh, let cached = viewModel.deepScanCache[app.bundleIdentifier] {
-            self.scanResult = cached
-            return
-        }
-
-        scanTask?.cancel()
-        isScanning = true
-        selectedPaths.removeAll()
-        progressInfo = DeepScanProgress(scannedCount: 0, totalBytesFound: 0, visualMediaCount: 0, currentDirectory: "正在打开容器...")
-
-        scanTask = Task {
-            let result = await ContainerScanner.shared.deepScan(app: app) { progress in
-                Task { @MainActor in
-                    self.progressInfo = progress
-                }
-            }
-            if !Task.isCancelled {
-                self.scanResult = result
-                self.isScanning = false
-                viewModel.updateDeepScanResult(result)
-            }
-        }
-    }
-
-    private func selectAllSafeCache(result: AppDeepScanResult) {
-        for item in result.safeCacheItems {
-            selectedPaths.insert(item.path)
-        }
-    }
-
     private func categoryCheckIcon(_ group: CategoryGroup) -> String {
         if group.category == .protectedData { return "lock.shield.fill" }
-        let deletables = group.items.filter { $0.isDeletable }
-        guard !deletables.isEmpty else { return "lock.fill" }
-        let selectedCount = deletables.filter { selectedPaths.contains($0.path) }.count
+        var deletableCount = 0
+        var selectedCount = 0
+        for item in group.items where item.isDeletable {
+            deletableCount += 1
+            if selection.contains(item.path) { selectedCount += 1 }
+        }
+        if deletableCount == 0 { return "lock.fill" }
         if selectedCount == 0 { return "circle" }
-        if selectedCount == deletables.count { return "checkmark.circle.fill" }
+        if selectedCount == deletableCount { return "checkmark.circle.fill" }
         return "minus.circle.fill"
     }
 
     private func toggleCategorySelection(_ group: CategoryGroup) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let deletables = group.items.filter { $0.isDeletable }
-        let allSelected = !deletables.isEmpty && deletables.allSatisfy { selectedPaths.contains($0.path) }
+        let allSelected = !deletables.isEmpty && deletables.allSatisfy { selection.contains($0.path) }
         if allSelected {
-            for item in deletables { selectedPaths.remove(item.path) }
+            selection.deselectMany(deletables)
         } else {
-            for item in deletables { selectedPaths.insert(item.path) }
-        }
-    }
-
-    private func executeClean(items: [CacheFileItem]) {
-        guard !items.isEmpty else { return }
-        isCleaning = true
-
-        Task {
-            let report = await CleanerService.shared.deleteFiles(items)
-            await MainActor.run {
-                isCleaning = false
-                for path in report.deletedPaths {
-                    selectedPaths.remove(path)
-                }
-
-                // 同步更新当前界面和全局缓存
-                viewModel.recordCleanedFiles(for: app.bundleIdentifier, report: report)
-                if let updated = viewModel.deepScanCache[app.bundleIdentifier] {
-                    self.scanResult = updated
-                }
-
-                var msg = "成功清理 \(report.deletedCount) 个文件，释放空间 \(ByteFormatHelper.string(from: report.freedBytes))。"
-                if report.skippedProtectedCount > 0 {
-                    msg += "\n已自动保护跳过 \(report.skippedProtectedCount) 个核心数据文件。"
-                }
-                if report.failedCount > 0 {
-                    msg += "\n另有 \(report.failedCount) 个文件被系统占用未能删除：\(report.firstErrorMessage ?? "权限受限")"
-                }
-                cleanSummaryMessage = msg
-            }
+            selection.selectMany(deletables)
         }
     }
 }
 
-/// 单个业务分类的展开文件清单页（对 QQ/微信「聊天视频」「聊天图片」默认采用大图缩略图网格，一键切换网格/列表）
+/// 单个业务分类的展开文件清单页（缓存筛选结果，微信/QQ 图片视频网格打勾毫秒级丝滑响应）
 private struct CategoryDetailFileListView: View {
     let group: CategoryGroup
-    @Binding var selectedPaths: Set<String>
+    @ObservedObject var selection: CacheSelectionStore
     let onPreview: (CacheFileItem) -> Void
 
     @State private var searchText: String = ""
     @State private var displayLimit: Int = 200
     @State private var useGridLayout: Bool
+    @State private var cachedItems: [CacheFileItem] = []
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 3),
@@ -463,22 +470,13 @@ private struct CategoryDetailFileListView: View {
         GridItem(.flexible(), spacing: 3)
     ]
 
-    init(group: CategoryGroup, selectedPaths: Binding<Set<String>>, onPreview: @escaping (CacheFileItem) -> Void) {
+    init(group: CategoryGroup, selection: CacheSelectionStore, onPreview: @escaping (CacheFileItem) -> Void) {
         self.group = group
-        self._selectedPaths = selectedPaths
+        self.selection = selection
         self.onPreview = onPreview
         let isVisualCat = (group.category == .chatVideos || group.category == .chatImages || group.category == .stickersAndAvatars || group.category == .socialFeeds)
         self._useGridLayout = State(initialValue: isVisualCat)
-    }
-
-    private var filteredItems: [CacheFileItem] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return group.items }
-        return group.items.filter {
-            $0.fileName.lowercased().contains(q) ||
-            $0.relativePath.lowercased().contains(q) ||
-            $0.hintLabel.lowercased().contains(q)
-        }
+        self._cachedItems = State(initialValue: group.items)
     }
 
     private var hasVisualMedia: Bool {
@@ -490,7 +488,7 @@ private struct CategoryDetailFileListView: View {
             if useGridLayout && hasVisualMedia {
                 ScrollView {
                     HStack {
-                        Text("共 \(filteredItems.count) 项 · \(ByteFormatHelper.string(from: group.totalSize)) · 点图直接看/播放")
+                        Text("共 \(cachedItems.count) 项 · \(ByteFormatHelper.string(from: group.totalSize)) · 点图预览 / 点圆点勾选")
                             .font(.caption)
                             .foregroundColor(.secondary)
                         Spacer()
@@ -499,27 +497,23 @@ private struct CategoryDetailFileListView: View {
                     .padding(.vertical, 8)
 
                     LazyVGrid(columns: gridColumns, spacing: 3) {
-                        ForEach(Array(filteredItems.prefix(displayLimit))) { item in
+                        ForEach(Array(cachedItems.prefix(displayLimit))) { item in
                             MediaThumbnailCell(
                                 item: item,
-                                isSelected: selectedPaths.contains(item.path),
+                                isSelected: selection.contains(item.path),
                                 isSelectionMode: false,
                                 onTapCell: { onPreview(item) },
                                 onTapCheck: {
-                                    guard item.isDeletable else { return }
-                                    if selectedPaths.contains(item.path) {
-                                        selectedPaths.remove(item.path)
-                                    } else {
-                                        selectedPaths.insert(item.path)
-                                    }
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    selection.toggle(item)
                                 }
                             )
                         }
                     }
                     .padding(.horizontal, 3)
 
-                    if filteredItems.count > displayLimit {
-                        Button("加载更多（剩余 \(filteredItems.count - displayLimit) 项）") {
+                    if cachedItems.count > displayLimit {
+                        Button("加载更多（剩余 \(cachedItems.count - displayLimit) 项）") {
                             displayLimit += 200
                         }
                         .font(.subheadline.weight(.medium))
@@ -530,7 +524,7 @@ private struct CategoryDetailFileListView: View {
                         .padding(12)
                     }
 
-                    Color.clear.frame(height: 80)
+                    Color.clear.frame(height: 82)
                 }
                 .background(Color(.systemGroupedBackground).ignoresSafeArea())
             } else {
@@ -547,25 +541,21 @@ private struct CategoryDetailFileListView: View {
                         }
                     }
 
-                    Section(header: Text("共 \(filteredItems.count) 个文件 · \(ByteFormatHelper.string(from: group.totalSize))")) {
-                        ForEach(Array(filteredItems.prefix(displayLimit))) { item in
+                    Section(header: Text("共 \(cachedItems.count) 个文件 · \(ByteFormatHelper.string(from: group.totalSize))")) {
+                        ForEach(Array(cachedItems.prefix(displayLimit))) { item in
                             FileItemRowView(
                                 item: item,
-                                isSelected: selectedPaths.contains(item.path),
+                                isSelected: selection.contains(item.path),
                                 onToggleSelect: {
-                                    guard item.isDeletable else { return }
-                                    if selectedPaths.contains(item.path) {
-                                        selectedPaths.remove(item.path)
-                                    } else {
-                                        selectedPaths.insert(item.path)
-                                    }
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    selection.toggle(item)
                                 },
                                 onTapPreview: { onPreview(item) }
                             )
                         }
 
-                        if filteredItems.count > displayLimit {
-                            Button("加载更多（剩余 \(filteredItems.count - displayLimit) 项）") {
+                        if cachedItems.count > displayLimit {
+                            Button("加载更多（剩余 \(cachedItems.count - displayLimit) 项）") {
                                 displayLimit += 200
                             }
                             .font(.subheadline.weight(.medium))
@@ -577,6 +567,12 @@ private struct CategoryDetailFileListView: View {
         }
         .navigationTitle(group.category.rawValue)
         .searchable(text: $searchText, prompt: "按文件名、目录或类型搜索")
+        .onChange(of: searchText) { newQuery in
+            rebuildFilteredItems(query: newQuery)
+        }
+        .onChange(of: group.items.count) { _ in
+            rebuildFilteredItems(query: searchText)
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 HStack(spacing: 12) {
@@ -595,17 +591,31 @@ private struct CategoryDetailFileListView: View {
         }
     }
 
+    private func rebuildFilteredItems(query: String) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty {
+            cachedItems = group.items
+        } else {
+            cachedItems = group.items.filter {
+                $0.fileName.lowercased().contains(q) ||
+                $0.relativePath.lowercased().contains(q) ||
+                $0.hintLabel.lowercased().contains(q)
+            }
+        }
+    }
+
     private var isAllSelected: Bool {
-        let deletables = filteredItems.filter { $0.isDeletable }
-        return !deletables.isEmpty && deletables.allSatisfy { selectedPaths.contains($0.path) }
+        let deletables = cachedItems.filter { $0.isDeletable }
+        return !deletables.isEmpty && deletables.allSatisfy { selection.contains($0.path) }
     }
 
     private func toggleAll() {
-        let deletables = filteredItems.filter { $0.isDeletable }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let deletables = cachedItems.filter { $0.isDeletable }
         if isAllSelected {
-            for item in deletables { selectedPaths.remove(item.path) }
+            selection.deselectMany(deletables)
         } else {
-            for item in deletables { selectedPaths.insert(item.path) }
+            selection.selectMany(deletables)
         }
     }
 }

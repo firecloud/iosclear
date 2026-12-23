@@ -24,8 +24,9 @@ struct DashboardView: View {
                     // 2. 存储空间环形仪表盘卡片
                     storageOverviewCard
 
-                    // 2.5 相册分类、重复图片/视频与表情包清理快捷入口
+                    // 2.5 快捷工具卡（相册重复与表情包 + 全机大文件雷达与巨魔系统专清）
                     photoQuickEntryCard
+                    bigFileRadarEntryCard
 
                     // 3. 社交与重点应用专清区（QQ / 微信 / 抖音 / B站等）
                     if !viewModel.prioritySocialApps.isEmpty {
@@ -208,6 +209,58 @@ struct DashboardView: View {
                             .cornerRadius(4)
                     }
                     Text("查找重复图片/视频、识别无意义表情包、清理截图与超大视频")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Color(.tertiaryLabel))
+            }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground))
+            .cornerRadius(14)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 全机大文件雷达与巨魔系统专清入口卡
+
+    private var bigFileRadarEntryCard: some View {
+        NavigationLink(destination: BigFileAndSystemRadarView()) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.orange, Color.red],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 46, height: 46)
+                    Image(systemName: "flame.fill")
+                        .font(.title3)
+                        .foregroundColor(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("全机大文件雷达 & 系统专清")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(.primary)
+                        Text("巨魔专享")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.orange.opacity(0.16))
+                            .foregroundColor(.orange)
+                            .cornerRadius(4)
+                    }
+                    Text("揪出 ≥20MB 巨型视频、OTA 固件升级缓存、崩溃日志与残留 .ipa")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)

@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 enum PhotoGridSortMode: String, CaseIterable, Identifiable {
     case sizeDesc = "体积从大到小"
@@ -23,6 +24,9 @@ struct PhotoCategoryDetailView: View {
 
     @State private var sortMode: PhotoGridSortMode = .sizeDesc
     @State private var selectedIds: Set<String> = []
+    @State private var selectedBytes: Int64 = 0
+    @State private var cachedItems: [PhotoAssetItem] = []
+    @State private var cachedTotalBytes: Int64 = 0
     @State private var previewItem: PhotoAssetItem?
     @State private var displayLimit: Int = 240
     @State private var isDeleting: Bool = false
@@ -34,24 +38,19 @@ struct PhotoCategoryDetailView: View {
         GridItem(.flexible(), spacing: 3)
     ]
 
-    private var currentItems: [PhotoAssetItem] {
+    private func rebuildCachedItems() {
         let base = viewModel.categorySummary(for: categoryType)?.items ?? []
+        let sorted: [PhotoAssetItem]
         switch sortMode {
         case .sizeDesc:
-            return base.sorted { $0.fileSize > $1.fileSize }
+            sorted = base.sorted { $0.fileSize > $1.fileSize }
         case .newest:
-            return base.sorted { $0.creationDate > $1.creationDate }
+            sorted = base.sorted { $0.creationDate > $1.creationDate }
         case .oldest:
-            return base.sorted { $0.creationDate < $1.creationDate }
+            sorted = base.sorted { $0.creationDate < $1.creationDate }
         }
-    }
-
-    private var selectedItems: [PhotoAssetItem] {
-        currentItems.filter { selectedIds.contains($0.id) }
-    }
-
-    private var selectedBytes: Int64 {
-        selectedItems.reduce(0) { $0 + $1.fileSize }
+        cachedItems = sorted
+        cachedTotalBytes = sorted.reduce(0) { $0 + $1.fileSize }
     }
 
     var body: some View {
@@ -60,7 +59,7 @@ struct PhotoCategoryDetailView: View {
                 // 顶部说明与筛选栏
                 topBar
 
-                if currentItems.isEmpty {
+                if cachedItems.isEmpty {
                     VStack(spacing: 12) {
                         Spacer()
                         Image(systemName: "checkmark.circle.fill")
@@ -74,7 +73,7 @@ struct PhotoCategoryDetailView: View {
                     .frame(maxWidth: .infinity)
                 } else {
                     ScrollView {
-                        let visibleSlice = Array(currentItems.prefix(displayLimit))
+                        let visibleSlice = Array(cachedItems.prefix(displayLimit))
 
                         LazyVGrid(columns: columns, spacing: 3) {
                             ForEach(visibleSlice) { item in
@@ -83,8 +82,8 @@ struct PhotoCategoryDetailView: View {
                         }
                         .padding(.horizontal, 3)
 
-                        if currentItems.count > displayLimit {
-                            Button("继续加载更多（剩余 \(currentItems.count - displayLimit) 项）") {
+                        if cachedItems.count > displayLimit {
+                            Button("继续加载更多（剩余 \(cachedItems.count - displayLimit) 项）") {
                                 displayLimit += 240
                             }
                             .font(.subheadline.weight(.medium))
@@ -101,15 +100,18 @@ struct PhotoCategoryDetailView: View {
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
 
-            if !currentItems.isEmpty {
+            if !cachedItems.isEmpty {
                 bottomDeleteBar
             }
         }
         .navigationTitle(categoryType.rawValue)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { rebuildCachedItems() }
+        .onChange(of: sortMode) { _ in rebuildCachedItems() }
+        .onChange(of: viewModel.categorySummary(for: categoryType)?.items.count ?? 0) { _ in rebuildCachedItems() }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                if !currentItems.isEmpty {
+                if !cachedItems.isEmpty {
                     Button(isAllSelected ? "取消全选" : "全选本类") {
                         toggleSelectAll()
                     }
@@ -138,8 +140,7 @@ struct PhotoCategoryDetailView: View {
                 .foregroundColor(.secondary)
 
             HStack {
-                let total = currentItems.reduce(Int64(0)) { $0 + $1.fileSize }
-                Text("共 \(currentItems.count) 项 · \(ByteFormatHelper.string(from: total))")
+                Text("共 \(cachedItems.count) 项 · \(ByteFormatHelper.string(from: cachedTotalBytes))")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.primary)
 
@@ -244,23 +245,29 @@ struct PhotoCategoryDetailView: View {
     private var bottomDeleteBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(selectedItems.isEmpty ? "点右上角圆点勾选 · 点图预览" : "已选 \(selectedItems.count) 项")
+                Text(selectedIds.isEmpty ? "点右上角圆点勾选 · 点图预览" : "已选 \(selectedIds.count) 项")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Text(ByteFormatHelper.string(from: selectedBytes))
                     .font(.headline.weight(.bold))
-                    .foregroundColor(selectedItems.isEmpty ? .secondary : .orange)
+                    .foregroundColor(selectedIds.isEmpty ? .secondary : .orange)
             }
 
             Spacer()
 
             if !selectedIds.isEmpty {
-                Button("清空") { selectedIds.removeAll() }
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                Button("清空") {
+                    selectedIds.removeAll()
+                    selectedBytes = 0
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
             }
 
-            Button(action: { performDelete(items: selectedItems) }) {
+            Button(action: {
+                let itemsToDelete = cachedItems.filter { selectedIds.contains($0.id) }
+                performDelete(items: itemsToDelete)
+            }) {
                 HStack(spacing: 6) {
                     if isDeleting {
                         ProgressView().tint(.white).scaleEffect(0.8)
@@ -272,11 +279,11 @@ struct PhotoCategoryDetailView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 11)
-                .background(selectedItems.isEmpty || isDeleting ? Color.gray : Color.red)
+                .background(selectedIds.isEmpty || isDeleting ? Color.gray : Color.red)
                 .foregroundColor(.white)
                 .cornerRadius(12)
             }
-            .disabled(selectedItems.isEmpty || isDeleting)
+            .disabled(selectedIds.isEmpty || isDeleting)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -285,24 +292,28 @@ struct PhotoCategoryDetailView: View {
     }
 
     private var isAllSelected: Bool {
-        !currentItems.isEmpty && currentItems.allSatisfy { selectedIds.contains($0.id) }
+        !cachedItems.isEmpty && selectedIds.count == cachedItems.count
     }
 
     private func toggleSelect(_ item: PhotoAssetItem) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if selectedIds.contains(item.id) {
             selectedIds.remove(item.id)
+            selectedBytes = max(0, selectedBytes - item.fileSize)
         } else {
             selectedIds.insert(item.id)
+            selectedBytes += item.fileSize
         }
     }
 
     private func toggleSelectAll() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if isAllSelected {
             selectedIds.removeAll()
+            selectedBytes = 0
         } else {
-            for item in currentItems {
-                selectedIds.insert(item.id)
-            }
+            selectedIds = Set(cachedItems.map { $0.id })
+            selectedBytes = cachedTotalBytes
         }
     }
 
@@ -314,7 +325,12 @@ struct PhotoCategoryDetailView: View {
                 let res = try await viewModel.deletePhotoItems(items)
                 await MainActor.run {
                     isDeleting = false
-                    for item in items { selectedIds.remove(item.id) }
+                    for item in items {
+                        if selectedIds.remove(item.id) != nil {
+                            selectedBytes = max(0, selectedBytes - item.fileSize)
+                        }
+                    }
+                    rebuildCachedItems()
                     resultAlertMessage = "已将 \(res.count) 项移入系统「最近删除」，预计可释放 \(ByteFormatHelper.string(from: res.freedBytes))（在系统相册清空最近删除后空间立即释放，30 天内可找回）。"
                 }
             } catch {

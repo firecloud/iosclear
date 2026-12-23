@@ -46,3 +46,17 @@
 
 ### 修复 v1.1.0 唯一编译错误（屏幕录制识别）
 - `PHAssetCollectionSubtype` 公开枚举不含 `.smartAlbumScreenRecordings`，改为通过遍历系统 `.smartAlbum` 匹配「屏幕录制 / Screen Recordings」智能相簿 + 原始文件名 `RPReplay_` 前缀双重精准识别，并重新推送编译打包。
+
+### v1.1.0 编译验收与成品交付
+- GitHub Actions Run `51264688236`（commit `42f48ce`）全步骤成功通过并发布 `v1.1.0` Release。
+- 已拉取 `TrollCleaner-v1.1.0-iOS15-TrollStore.tipa` 与 `TrollCleaner-v1.1.0-iOS15-TrollStore.ipa`（1,025,225 字节，SHA-256: `72CEE2EDE7FEE0C5AA71BFDA058BAED4E952A0D4B24F5C8DAA6F969A1B649D9F`）到本地 `dist/` 目录。
+
+### v1.2.0 性能优化与巨魔专属深度能力升级
+- **根治微信/QQ 海量图片/视频点选打勾卡顿**：
+  - `AppDeepScanResult` 全部聚合统计与映射改为后台一次性预计算存储属性，主线程访问由 O(N) 降至 O(1)。
+  - 新增 `CacheSelectionStore`（O(1) 增量计件与计字节 + 轻触觉反馈），并拆分独立 `FloatingCleanBar` 避免父视图重绘。
+  - `MediaGalleryView`、`CategoryDetailFileListView`、`DirectoryBrowserView`、`PhotoCategoryDetailView` 全部缓存筛选/排序结果，打勾时零遍历、零排序。
+  - 重构 `MediaPreviewService.swift`，彻底移除 Swift Concurrency 协作线程池上的 `DispatchSemaphore` 阻塞，改为独立低优先级 `OperationQueue` + 联合返回缩略图与视频时长。
+- **新增「全机大文件雷达 & 巨魔系统专清」**：新增 `SystemDeepCleanerService.swift`、`BigFileAndSystemRadarView.swift` 及首页入口，支持一键找出全机 ≥20MB 大视频/大文件、OTA 系统升级包缓存、系统崩溃日志与残留 `.ipa`/`.tipa` 安装包。
+- **QQ/微信画廊新增「时间段筛选」与「App 内多群转发重复文件查重」**。
+- 版本号升级至 `v1.2.0` 并推送自动编译打包。
