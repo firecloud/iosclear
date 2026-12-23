@@ -25,3 +25,6 @@
 
 ### 修复唯一编译错误
 - 修复 `TrollCleaner/Views/AppDetailView.swift` 中 `.toolbar` 内直接条件包裹 `ToolbarItem` 导致的 SwiftUI 重载歧义（将 `if group.category != .protectedData` 移入 `ToolbarItem` 闭包内部），并重新推送触发编译打包。
+
+### 切换 macos-15-intel 避开 macOS arm64 容量排队超时
+- GitHub 提示 `macOS arm64 runners` 容量紧张导致排队超时，切换为 `macos-15-intel` 交叉编译 `iphoneos/arm64` 目标。
