@@ -1,0 +1,18 @@
+# Windsurf 开发记录
+
+## 2026-12-23
+- 初始化 iOS 15 TrollStore 深度清理工具项目 **TrollCleaner（巨魔清道夫）**。
+- 完成需求调研与技术方案制定：
+  - 确定 TrollStore iOS 15 无沙盒 Entitlements 组合（`platform-application` + `com.apple.private.security.no-sandbox` + `com.apple.private.security.storage.AppDataContainers` 等）。
+  - 确定 Objective-C 私有 API (`LSApplicationWorkspace`) + 文件系统容器元数据双重发现架构。
+  - 确定基于 Magic Bytes 的无扩展名图片/视频/音频/数据库识别与零拷贝视频软链播放方案。
+  - 确定 QQ / TIM / 微信专属规则与四级安全保护机制。
+  - 确定 XcodeGen + GitHub Actions macOS runner + `ldid` 签名输出 `.tipa` / `.ipa` 的自动化构建流水线。
+
+### 核心开发完成
+- 新增 `project.yml`（XcodeGen 配置）、`Info.plist`、`Entitlements.plist`（完整 TrollStore 无沙盒权限）、1024×1024 `AppIcon.png`。
+- 新增 Objective-C 私有 API 桥接层 `TSPrivateAPI.h/.m`：运行时动态调用 `LSApplicationWorkspace` 与 `UIImage` 桌面图标接口。
+- 新增核心模型与引擎层：`CacheFileItem.swift`、`AppContainerInfo.swift`、`MagicBytesDetector.swift`、`AppRuleEngine.swift`、`AppDiscoveryService.swift`、`ContainerScanner.swift`、`MediaPreviewService.swift`、`CleanerService.swift`。
+- 新增全套 SwiftUI 交互界面：`CleanerViewModel.swift`、`DashboardView.swift`、`AppListView.swift`、`AppDetailView.swift`、`MediaGalleryView.swift`、`MediaPreviewSheet.swift`、`DirectoryBrowserView.swift`、`SettingsAndInfoView.swift` 及配套组件。
+- 修复 `DirectoryBrowserView.swift` 中 `.monospaced()` 兼容 iOS 15 写法（改为 `.font(.system(.caption, design: .monospaced))`）。
+- 新增 `.github/workflows/build.yml`，使用 macOS runner + XcodeGen + xcodebuild + ldid 自动编译、注入巨魔权限并产出 `.tipa` 和 `.ipa` 安装包。

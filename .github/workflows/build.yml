@@ -1,0 +1,102 @@
+name: Build TrollCleaner TIPA & IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    name: Compile & Sign for TrollStore (iOS 15+)
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode environment
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen and ldid
+        run: |
+          brew install xcodegen ldid
+          xcodegen --version
+          which ldid
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+          ls -la
+
+      - name: Build unsigned Release .app (arm64 / iphoneos)
+        run: |
+          xcodebuild \
+            -project TrollCleaner.xcodeproj \
+            -scheme TrollCleaner \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            clean build
+
+      - name: Sign binary with TrollStore Entitlements & Package .tipa / .ipa
+        run: |
+          set -euo pipefail
+
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/TrollCleaner.app"
+          ENTITLEMENTS="TrollCleaner/Resources/Entitlements.plist"
+
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Built app not found at $APP_PATH"
+            find build/DerivedData -maxdepth 5
+            exit 1
+          fi
+
+          # 清理可能残留的无用签名目录
+          rm -rf "$APP_PATH/_CodeSignature"
+
+          # 验证 Entitlements XML 合法性
+          plutil -lint "$ENTITLEMENTS"
+
+          # 如果存在嵌套框架则逐个签名
+          if [ -d "$APP_PATH/Frameworks" ]; then
+            find "$APP_PATH/Frameworks" -type f \( -name "*.dylib" -o -perm +111 \) -exec ldid -S {} \;
+          fi
+
+          # 使用 ldid 写入巨魔完整无沙盒 Entitlements
+          ldid -S"$ENTITLEMENTS" "$APP_PATH/TrollCleaner"
+
+          echo "=== Verified Embedded Entitlements ==="
+          ldid -e "$APP_PATH/TrollCleaner"
+
+          # 打包 Payload 并同时生成 .tipa 和 .ipa
+          rm -rf dist Payload
+          mkdir -p dist Payload
+          cp -R "$APP_PATH" Payload/
+
+          zip -qr "dist/TrollCleaner-v1.0.0-iOS15-TrollStore.tipa" Payload
+          cp "dist/TrollCleaner-v1.0.0-iOS15-TrollStore.tipa" "dist/TrollCleaner-v1.0.0-iOS15-TrollStore.ipa"
+
+          rm -rf Payload
+          ls -lh dist/
+          shasum -a 256 dist/*
+
+      - name: Upload TIPA & IPA Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrollCleaner-iOS15-Packages
+          path: |
+            dist/*.tipa
+            dist/*.ipa
+          retention-days: 30

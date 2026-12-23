@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- 平台应用权限：TrollStore 无沙盒与调用私有服务的前提 -->
+    <key>platform-application</key>
+    <true/>
+    <!-- 彻底解除沙盒隔离，允许读写 /var/mobile/Containers 等路径 -->
+    <key>com.apple.private.security.no-sandbox</key>
+    <true/>
+    <!-- 不分配独立沙盒容器，直接以 mobile 身份访问用户数据区 -->
+    <key>com.apple.private.security.no-container</key>
+    <true/>
+    <key>com.apple.private.security.container-required</key>
+    <false/>
+    <!-- 允许访问全部已安装 App 的数据容器、程序包及共享容器 -->
+    <key>com.apple.private.security.storage.AppDataContainers</key>
+    <true/>
+    <key>com.apple.private.security.storage.AppBundles</key>
+    <true/>
+    <key>com.apple.private.security.storage.MobileDocuments</key>
+    <true/>
+    <!-- 允许调用 MobileContainerManager 与 LaunchServices 读取 App 列表与容器映射 -->
+    <key>com.apple.private.MobileContainerManager.allowed</key>
+    <true/>
+    <key>com.apple.private.security.container-manager</key>
+    <true/>
+    <key>com.apple.private.coreservices.canmaplsdatabase</key>
+    <true/>
+    <key>com.apple.lsapplicationworkspace.rebuildappdatabases</key>
+    <true/>
+    <!-- 允许直接保存预览的图片/视频至系统相册 -->
+    <key>com.apple.private.tcc.allow</key>
+    <array>
+        <string>kTCCServicePhotos</string>
+        <string>kTCCServicePhotosAdd</string>
+    </array>
+</dict>
+</plist>
