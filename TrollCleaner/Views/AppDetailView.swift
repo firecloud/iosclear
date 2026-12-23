@@ -509,8 +509,8 @@ private struct CategoryDetailFileListView: View {
         .navigationTitle(group.category.rawValue)
         .searchable(text: $searchText, prompt: "按文件名、目录或类型搜索")
         .toolbar {
-            if group.category != .protectedData {
-                ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if group.category != .protectedData {
                     Button(isAllSelected ? "取消全选" : "全选本类") {
                         toggleAll()
                     }

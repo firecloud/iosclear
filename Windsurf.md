@@ -22,3 +22,6 @@
 
 ### 优化 Runner 镜像为 macos-15
 - `macos-latest`（macOS 26）队列长时间等待，显式切换为更稳定且对 iOS 15.0 部署目标兼容极佳的 `macos-15`。
+
+### 修复唯一编译错误
+- 修复 `TrollCleaner/Views/AppDetailView.swift` 中 `.toolbar` 内直接条件包裹 `ToolbarItem` 导致的 SwiftUI 重载歧义（将 `if group.category != .protectedData` 移入 `ToolbarItem` 闭包内部），并重新推送触发编译打包。
