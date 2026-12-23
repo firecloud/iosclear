@@ -28,3 +28,6 @@
 
 ### 切换 macos-15-intel 避开 macOS arm64 容量排队超时
 - GitHub 提示 `macOS arm64 runners` 容量紧张导致排队超时，切换为 `macos-15-intel` 交叉编译 `iphoneos/arm64` 目标。
+
+### 加速 CI 依赖安装（预编译 XcodeGen + Procursus ldid）
+- 在 `macos-15-intel` 上 `brew install xcodegen` 触发从源码编译耗时过长，改为直接下载官方预编译 `XcodeGen 2.49.1` 与 `Procursus ldid v2.1.5-procursus8`，数秒内完成环境就绪。

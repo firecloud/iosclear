@@ -22,11 +22,31 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Install XcodeGen and ldid
+      - name: Install prebuilt XcodeGen and ldid (fast)
         run: |
-          brew install xcodegen ldid
-          xcodegen --version
-          which ldid
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+
+          # 1. 下载官方预编译 XcodeGen（避免 Intel runner 从源码编译耗时）
+          curl -fSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
+          cp -R /tmp/xcodegen_pkg/xcodegen /tmp/xcodegen_dist
+          ln -sf /tmp/xcodegen_dist/bin/xcodegen "$HOME/.local/bin/xcodegen"
+          chmod +x /tmp/xcodegen_dist/bin/xcodegen
+
+          # 2. 下载 Procursus 官方预编译 ldid（TrollStore 签名标准工具）
+          ARCH=$(uname -m)
+          if [ "$ARCH" = "arm64" ]; then
+            LDID_URL="https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64"
+          else
+            LDID_URL="https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
+          fi
+          curl -fSL "$LDID_URL" -o "$HOME/.local/bin/ldid"
+          chmod +x "$HOME/.local/bin/ldid"
+
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/xcodegen" --version
+          "$HOME/.local/bin/ldid" -? 2>&1 | head -n 3 || true
 
       - name: Generate Xcode project
         run: |
@@ -100,3 +120,16 @@ jobs:
             dist/*.tipa
             dist/*.ipa
           retention-days: 30
+
+      - name: Publish GitHub Release (v1.0.0)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.tipa dist/*.ipa --clobber
+          else
+            gh release create "$TAG" dist/*.tipa dist/*.ipa \
+              --title "TrollCleaner v1.0.0 (iOS 15+ TrollStore)" \
+              --notes "巨魔清道夫 iOS 15+ TrollStore 专用版本，已使用 Procursus ldid 注入完整无沙盒与全容器读取权限。支持全部 App 缓存清理、QQ/微信无后缀图片与视频穿透识别、缩略图画廊与原生播放。"
+          fi
