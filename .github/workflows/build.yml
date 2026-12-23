@@ -105,8 +105,8 @@ jobs:
           mkdir -p dist Payload
           cp -R "$APP_PATH" Payload/
 
-          zip -qr "dist/TrollCleaner-v1.2.0-iOS15-TrollStore.tipa" Payload
-          cp "dist/TrollCleaner-v1.2.0-iOS15-TrollStore.tipa" "dist/TrollCleaner-v1.2.0-iOS15-TrollStore.ipa"
+          zip -qr "dist/TrollCleaner-v1.3.0-iOS15-TrollStore.tipa" Payload
+          cp "dist/TrollCleaner-v1.3.0-iOS15-TrollStore.tipa" "dist/TrollCleaner-v1.3.0-iOS15-TrollStore.ipa"
 
           rm -rf Payload
           ls -lh dist/
@@ -121,15 +121,15 @@ jobs:
             dist/*.ipa
           retention-days: 30
 
-      - name: Publish GitHub Release (v1.2.0)
+      - name: Publish GitHub Release (v1.3.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.2.0"
+          TAG="v1.3.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.tipa dist/*.ipa --clobber
           else
             gh release create "$TAG" dist/*.tipa dist/*.ipa \
-              --title "TrollCleaner v1.2.0 (iOS 15+ TrollStore)" \
-              --notes "v1.2.0 性能优化与巨魔深度功能升级：1. 彻底根治微信/QQ海量图片视频点选打勾卡顿（O(1)增量勾选存储 + 预计算索引 + 缓存筛选结果 + 彻底移除协作线程池信号量阻塞 + 轻触觉反馈）；2. 新增「全机大文件雷达 & 巨魔系统专清」（跨App揪出>=20MB大视频、OTA固件升级缓存、崩溃日志与残留.ipa/.tipa安装包）；3. QQ/微信画廊新增「按时间段筛选（30天/90天/180天/1年前）」与「App内多群转发重复文件查重」。"
+              --title "TrollCleaner v1.3.0 (iOS 15+ TrollStore)" \
+              --notes "v1.3.0 真机全量 Bug 修复版：1. 修复在视频/图片选择子页勾选后回上一级点立即删除无效（改为 100% 稳定的原生 Alert 确认，且在视频选择子页底部直接内置立即清理栏，选完当场可删）；2. 修复在预览界面点删除后返回选择界面条目仍残留的问题（响应式 AppDetailController 实时移除，无需退出重进）；3. 修复相册部分图片显示全黑（改用单次高质量回调 + 原始字节 ImageIO 兜底 + 强制 8-bit sRGB 规范化防 10-bit HDR/长图黑屏 + 透明底浅灰衬底）；4. 修复 Telegram 等应用视频缓存体积虚高至 300GB+ 超出机身容量（新增 POSIX lstat 真实 APFS 物理块统计消除稀疏文件空洞虚高 + 硬链接 inode 去重 + 符号链接子树防护）；5. 修复大文件雷达删后单应用缓存不同步及父子页面弹窗冲突。"
           fi

@@ -143,14 +143,17 @@ final class MediaPreviewService {
         return String(format: "%02d:%02d", m, s)
     }
 
-    /// 异步加载全屏高清图片
+    /// 异步加载全屏高清图片（强制规范化为标准 8-bit sRGB，杜绝长截图与 10-bit HEIC 黑屏）
     func loadFullImage(for item: CacheFileItem) async -> UIImage? {
         await Task.detached(priority: .userInitiated) { [weak self] in
             guard let self = self else { return nil }
-            if let downsampled = self.downsampleImage(at: item.url, maxPixelSize: 2400) {
-                return downsampled
+            if let downsampled = self.downsampleImage(at: item.url, maxPixelSize: 2048) {
+                return PhotoCleanerService.normalizeForDisplay(downsampled, maxPixelSize: 2048)
             }
-            return UIImage(contentsOfFile: item.path)
+            if let raw = UIImage(contentsOfFile: item.path) {
+                return PhotoCleanerService.normalizeForDisplay(raw, maxPixelSize: 2048)
+            }
+            return nil
         }.value
     }
 

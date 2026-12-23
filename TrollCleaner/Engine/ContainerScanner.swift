@@ -2,8 +2,9 @@
 //  ContainerScanner.swift
 //  TrollCleaner
 //
-//  深度扫描引擎：递归遍历目标 App 的主容器与所有 App Group 共享容器，
-//  逐文件调用 MagicBytesDetector 穿透识别真实类型，并由 AppRuleEngine 完成语义归类与保护锁定。
+//  深度扫描引擎（v1.3.0 APFS 精确统计升级版）：
+//  - 使用 DiskUsageHelper (POSIX lstat) 读取真实物理块占用，彻底解决 Telegram 稀疏视频缓存虚高 300GB+ 的问题
+//  - 对多容器路径标准化去重、符号链接子树拦截、以及硬链接 (st_dev, st_ino) 去重，杜绝体积重复累加
 //
 
 import Foundation
@@ -30,21 +31,15 @@ final class ContainerScanner {
             var collected: [CacheFileItem] = []
             collected.reserveCapacity(2048)
 
+            var seenInodes = Set<FileInodeKey>()
             var scannedCount = 0
             var totalBytes: Int64 = 0
             var mediaCount = 0
             var lastProgressReport = CFAbsoluteTimeGetCurrent()
 
-            let keys: [URLResourceKey] = [
-                .isRegularFileKey,
-                .isSymbolicLinkKey,
-                .fileSizeKey,
-                .totalFileAllocatedSizeKey,
-                .contentModificationDateKey
-            ]
-            let keySet = Set(keys)
+            let deduplicatedRoots = DiskUsageHelper.deduplicateRootContainers(app.allRootContainers)
 
-            for (containerLabel, rootPath) in app.allRootContainers {
+            for (containerLabel, rootPath) in deduplicatedRoots {
                 if Task.isCancelled { break }
 
                 let rootURL = URL(fileURLWithPath: rootPath)
@@ -52,7 +47,7 @@ final class ContainerScanner {
 
                 guard let enumerator = fm.enumerator(
                     at: rootURL,
-                    includingPropertiesForKeys: keys,
+                    includingPropertiesForKeys: [.isSymbolicLinkKey],
                     options: [],
                     errorHandler: { _, _ in true }
                 ) else {
@@ -63,28 +58,34 @@ final class ContainerScanner {
                     if Task.isCancelled { break }
                     guard let fileURL = obj as? URL else { continue }
 
-                    guard let values = try? fileURL.resourceValues(forKeys: keySet),
-                          values.isRegularFile == true,
-                          values.isSymbolicLink != true else {
+                    let fullPath = fileURL.path
+                    guard let st = DiskUsageHelper.statFile(atPath: fullPath) else { continue }
+
+                    // 遇到符号链接（尤其是目录软链）直接跳过整个子树，避免死循环或重复统计
+                    if st.isSymbolicLink {
+                        enumerator.skipDescendants()
                         continue
                     }
 
-                    let fullPath = fileURL.path
+                    guard st.isRegularFile else { continue }
+
                     let fileName = fileURL.lastPathComponent
-                    // 跳过容器元数据隐藏文件，严禁触碰
                     if fileName == ".com.apple.mobile_container_manager.metadata.plist" || fileName == ".DS_Store" {
                         continue
                     }
 
-                    let fileSize = Int64(values.fileSize ?? values.totalFileAllocatedSize ?? 0)
-                    // 跳过 0 字节占位空文件
+                    // 仅统计真实占用了物理磁盘空间的文件（过滤 0 字节及纯空洞稀疏文件）
+                    let fileSize = st.physicalSize
                     if fileSize <= 0 { continue }
+
+                    // 同一物理 inode 的硬链接仅计入一次，避免 Telegram / 微信跨目录硬链接重复算大小
+                    if st.linkCount > 1 {
+                        guard seenInodes.insert(st.inodeKey).inserted else { continue }
+                    }
 
                     let relativePath = fullPath.hasPrefix(rootPrefix)
                         ? String(fullPath.dropFirst(rootPrefix.count))
                         : fileName
-
-                    let modDate = values.contentModificationDate ?? Date.distantPast
 
                     // 1. 魔数穿透识别真实媒体类型
                     let magic = MagicBytesDetector.detect(path: fullPath, fileName: fileName, fileSize: fileSize)
@@ -105,7 +106,7 @@ final class ContainerScanner {
                         containerLabel: containerLabel,
                         fileName: fileName,
                         size: fileSize,
-                        modificationDate: modDate,
+                        modificationDate: st.modificationDate,
                         mediaKind: magic.kind,
                         detectedExtension: magic.inferredExtension,
                         category: classification.category,
@@ -120,7 +121,6 @@ final class ContainerScanner {
                         mediaCount += 1
                     }
 
-                    // 每 150ms 节流回报一次进度，防止主线程 UI 抖动
                     let now = CFAbsoluteTimeGetCurrent()
                     if now - lastProgressReport >= 0.15 {
                         lastProgressReport = now
@@ -135,21 +135,27 @@ final class ContainerScanner {
                 }
             }
 
-            // 按体积降序排序，方便优先发现大体积垃圾和视频
             collected.sort { $0.size > $1.size }
 
             var updatedApp = app
             updatedApp.isDeepScanned = true
             updatedApp.totalContainerSize = totalBytes
-            updatedApp.cleanableSize = collected.filter { $0.isDeletable }.reduce(0) { $0 + $1.size }
-            let visualItems = collected.filter { $0.mediaKind.isVisualMedia && $0.isDeletable }
-            updatedApp.visualMediaCount = visualItems.count
-            updatedApp.visualMediaSize = visualItems.reduce(0) { $0 + $1.size }
+
+            let result = AppDeepScanResult(
+                app: updatedApp,
+                allFiles: collected,
+                scannedDate: Date(),
+                scannedFileCount: scannedCount
+            )
+
+            updatedApp.cleanableSize = result.cleanableSize
+            updatedApp.visualMediaCount = result.visualMediaItems.count
+            updatedApp.visualMediaSize = result.visualMediaItems.reduce(0) { $0 + $1.size }
 
             return AppDeepScanResult(
                 app: updatedApp,
                 allFiles: collected,
-                scannedDate: Date(),
+                scannedDate: result.scannedDate,
                 scannedFileCount: scannedCount
             )
         }.value

@@ -92,21 +92,23 @@ final class AppDiscoveryService {
         return Array(appMap.values)
     }
 
-    /// 快速统计单个 App 的总容器大小与典型缓存目录大小（不读文件魔数，速度极快）
+    /// 快速统计单个 App 的总容器大小与典型缓存目录大小（基于 APFS 真实物理块占用 + 硬链接 inode 去重）
     func calculateQuickSizes(for app: AppContainerInfo) -> (total: Int64, quickCache: Int64) {
         var totalSize: Int64 = 0
         var cacheSize: Int64 = 0
+        var seenInodes = Set<FileInodeKey>()
 
-        if let dataPath = app.dataContainerPath {
-            let (dirTotal, dirCache) = fastDirectorySize(rootPath: dataPath, isPrimaryContainer: true, profile: app.profile)
+        let roots = DiskUsageHelper.deduplicateRootContainers(app.allRootContainers)
+        for (index, entry) in roots.enumerated() {
+            let isPrimary = (index == 0 && entry.label == "主容器")
+            let (dirTotal, dirCache) = fastDirectorySize(
+                rootPath: entry.path,
+                isPrimaryContainer: isPrimary,
+                profile: app.profile,
+                seenInodes: &seenInodes
+            )
             totalSize += dirTotal
             cacheSize += dirCache
-        }
-
-        for (_, groupPath) in app.groupContainerPaths {
-            let (grpTotal, grpCache) = fastDirectorySize(rootPath: groupPath, isPrimaryContainer: false, profile: app.profile)
-            totalSize += grpTotal
-            cacheSize += grpCache
         }
 
         return (totalSize, cacheSize)
@@ -130,14 +132,18 @@ final class AppDiscoveryService {
         return nil
     }
 
-    // MARK: - 内部高效目录体积遍历
+    // MARK: - 内部高效目录体积遍历（APFS 真实物理大小 + 防稀疏文件虚高 + 硬链接去重）
 
-    private func fastDirectorySize(rootPath: String, isPrimaryContainer: Bool, profile: KnownAppProfile) -> (Int64, Int64) {
+    private func fastDirectorySize(
+        rootPath: String,
+        isPrimaryContainer: Bool,
+        profile: KnownAppProfile,
+        seenInodes: inout Set<FileInodeKey>
+    ) -> (Int64, Int64) {
         let rootURL = URL(fileURLWithPath: rootPath)
-        let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey]
         guard let enumerator = fm.enumerator(
             at: rootURL,
-            includingPropertiesForKeys: keys,
+            includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey],
             options: [.skipsPackageDescendants],
             errorHandler: { _, _ in true }
         ) else {
@@ -148,12 +154,24 @@ final class AppDiscoveryService {
         var quickCache: Int64 = 0
         let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
 
-        for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: Set(keys)),
-                  values.isRegularFile == true else {
+        while let obj = enumerator.nextObject() {
+            guard let fileURL = obj as? URL else { continue }
+            let fullPath = fileURL.path
+            guard let st = DiskUsageHelper.statFile(atPath: fullPath) else { continue }
+
+            // 遇到符号链接目录直接跳过子树，杜绝循环链接或跨目录重复计算
+            if st.isSymbolicLink {
+                enumerator.skipDescendants()
                 continue
             }
-            let size = Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+            guard st.isRegularFile, st.physicalSize > 0 else { continue }
+
+            // 同一物理 inode（硬链接）只统计一次，彻底杜绝 Telegram 等硬链接缓存重复累加
+            if st.linkCount > 1 {
+                guard seenInodes.insert(st.inodeKey).inserted else { continue }
+            }
+
+            let size = st.physicalSize
             total += size
 
             if !isPrimaryContainer {
@@ -161,19 +179,20 @@ final class AppDiscoveryService {
                 continue
             }
 
-            let fullPath = fileURL.path
             let rel = fullPath.hasPrefix(rootPrefix) ? String(fullPath.dropFirst(rootPrefix.count)).lowercased() : ""
 
-            // 常规缓存目录
             if rel.hasPrefix("library/caches/") || rel.hasPrefix("tmp/") ||
                 rel.hasPrefix("library/webkit/") || rel.hasPrefix("library/splashboard/") {
                 quickCache += size
             } else if profile == .qq || profile == .tim || profile == .wechat {
-                // 对 QQ / 微信，把 Documents 下的图片/视频/短视频/动态/文件目录也计入可清理预估，让用户一眼看到真实空间占用！
                 if rel.contains("/pic/") || rel.contains("/image") || rel.contains("/video") ||
                     rel.contains("/shortvideo") || rel.contains("/img/") || rel.contains("/sns/") ||
                     rel.contains("/filerecv/") || rel.contains("/opendata/") || rel.contains("/emoji") ||
                     rel.contains("/avatar") || rel.contains("/finder/") || rel.contains("/ptt/") {
+                    quickCache += size
+                }
+            } else if profile == .telegram {
+                if rel.contains("telegram-data") || rel.contains("postbox/media") || rel.contains("cache") {
                     quickCache += size
                 }
             }

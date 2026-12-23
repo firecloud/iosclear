@@ -95,11 +95,7 @@ struct MediaPreviewSheet: View {
                 ShareSheet(activityItems: [url])
             }
         }
-        .confirmationDialog(
-            "确认删除此缓存文件？",
-            isPresented: $showDeleteConfirm,
-            titleVisibility: .visible
-        ) {
+        .alert("确认删除此缓存文件？", isPresented: $showDeleteConfirm) {
             Button("永久删除 (\(item.formattedSize))", role: .destructive) {
                 player?.pause()
                 onDelete(item)
@@ -152,6 +148,7 @@ struct MediaPreviewSheet: View {
                         Image(uiImage: image)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
+                            .background(Color(white: 0.92))
                             .frame(
                                 width: geo.size.width * zoomScale,
                                 height: geo.size.height * zoomScale

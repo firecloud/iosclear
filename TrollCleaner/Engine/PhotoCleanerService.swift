@@ -9,6 +9,7 @@ import Foundation
 import UIKit
 import Photos
 import AVFoundation
+import ImageIO
 
 struct PhotoLibraryScanSnapshot {
     let allAssets: [PhotoAssetItem]
@@ -303,18 +304,22 @@ final class PhotoCleanerService {
         return (ids, freed)
     }
 
-    /// 异步加载相册资产缩略图（带缓存）
+    /// 异步加载相册资产缩略图（v1.3.0 修复全黑图问题）：
+    /// 1. 改用 .highQualityFormat 精确单次回调，杜绝 .opportunistic 丢回调挂死
+    /// 2. 自动规范化 10-bit HDR / Display P3 / CIImage 支撑图为标准 8-bit sRGB，彻底解决部分相册图片全黑
+    /// 3. 失败时自动回退 requestImageDataAndOrientation + ImageIO 降采样解码
     func loadThumbnail(for item: PhotoAssetItem, targetPixelSize: CGFloat = 260) async -> UIImage? {
         let key = "\(item.id)_\(Int(targetPixelSize))" as NSString
         if let cached = thumbCache.object(forKey: key) {
             return cached
         }
 
-        return await withCheckedContinuation { continuation in
+        let primary: UIImage? = await withCheckedContinuation { continuation in
             let options = PHImageRequestOptions()
-            options.deliveryMode = .opportunistic
+            options.deliveryMode = .highQualityFormat
             options.resizeMode = .fast
             options.isNetworkAccessAllowed = true
+            options.version = .current
 
             var didResume = false
             imageManager.requestImage(
@@ -322,45 +327,127 @@ final class PhotoCleanerService {
                 targetSize: CGSize(width: targetPixelSize, height: targetPixelSize),
                 contentMode: .aspectFill,
                 options: options
-            ) { [weak self] img, info in
-                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
-                let isError = (info?[PHImageErrorKey] != nil)
-                let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-
-                if let image = img, !isDegraded {
-                    self?.thumbCache.setObject(image, forKey: key)
-                    if !didResume {
-                        didResume = true
-                        continuation.resume(returning: image)
-                    }
-                } else if (isError || isCancelled || img == nil) && !didResume {
-                    didResume = true
-                    continuation.resume(returning: img)
-                }
-            }
-        }
-    }
-
-    /// 异步加载相册高清原图
-    func loadHighResImage(for item: PhotoAssetItem) async -> UIImage? {
-        await withCheckedContinuation { continuation in
-            let options = PHImageRequestOptions()
-            options.deliveryMode = .highQualityFormat
-            options.resizeMode = .exact
-            options.isNetworkAccessAllowed = true
-
-            var didResume = false
-            imageManager.requestImage(
-                for: item.asset,
-                targetSize: CGSize(width: 2200, height: 2200),
-                contentMode: .aspectFit,
-                options: options
             ) { img, _ in
                 if !didResume {
                     didResume = true
                     continuation.resume(returning: img)
                 }
             }
+        }
+
+        if let img = primary, img.size.width > 0, img.size.height > 0 {
+            let normalized = Self.normalizeForDisplay(img, maxPixelSize: targetPixelSize * 1.5)
+            thumbCache.setObject(normalized, forKey: key)
+            return normalized
+        }
+
+        // 兜底：对部分 HEIC/RAW/特殊格式，直接拉取原始图像数据经 ImageIO 解码
+        if !item.isVideo, let fallback = await loadDownsampledFromRawData(asset: item.asset, maxPixelSize: targetPixelSize) {
+            thumbCache.setObject(fallback, forKey: key)
+            return fallback
+        }
+
+        return nil
+    }
+
+    /// 异步加载相册高清原图（优先 ImageIO 降采样 + 标准 sRGB 规范化，彻底杜绝 HDR/长截图超 GPU 纹理全黑）
+    func loadHighResImage(for item: PhotoAssetItem) async -> UIImage? {
+        // 策略 1：优先取原始图像数据 + ImageIO 安全降采样（自动修正 EXIF 方向且限制最大边 <= 2048px 防长图黑屏）
+        if let decoded = await loadDownsampledFromRawData(asset: item.asset, maxPixelSize: 2048) {
+            return decoded
+        }
+
+        // 策略 2：回退 PHImageManager 标准请求并规范化为 8-bit sRGB
+        let img: UIImage? = await withCheckedContinuation { continuation in
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .highQualityFormat
+            options.resizeMode = .fast
+            options.isNetworkAccessAllowed = true
+
+            var didResume = false
+            imageManager.requestImage(
+                for: item.asset,
+                targetSize: CGSize(width: 2048, height: 2048),
+                contentMode: .aspectFit,
+                options: options
+            ) { image, _ in
+                if !didResume {
+                    didResume = true
+                    continuation.resume(returning: image)
+                }
+            }
+        }
+
+        if let img = img, img.size.width > 0, img.size.height > 0 {
+            return Self.normalizeForDisplay(img, maxPixelSize: 2048)
+        }
+        return nil
+    }
+
+    /// 通过 requestImageDataAndOrientation + ImageIO 解码为标准 8-bit sRGB 位图
+    private func loadDownsampledFromRawData(asset: PHAsset, maxPixelSize: CGFloat) async -> UIImage? {
+        let rawData: Data? = await withCheckedContinuation { continuation in
+            let options = PHImageRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.deliveryMode = .highQualityFormat
+            options.version = .current
+
+            var didResume = false
+            imageManager.requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
+                if !didResume {
+                    didResume = true
+                    continuation.resume(returning: data)
+                }
+            }
+        }
+
+        guard let data = rawData, !data.isEmpty else { return nil }
+        return await Task.detached(priority: .utility) {
+            let sourceOpts = [kCGImageSourceShouldCache: false] as CFDictionary
+            guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts) else {
+                return UIImage(data: data).map { Self.normalizeForDisplay($0, maxPixelSize: maxPixelSize) }
+            }
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ]
+            if let cgImg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) {
+                return Self.normalizeForDisplay(UIImage(cgImage: cgImg), maxPixelSize: maxPixelSize)
+            }
+            return UIImage(data: data).map { Self.normalizeForDisplay($0, maxPixelSize: maxPixelSize) }
+        }.value
+    }
+
+    /// 强制将可能包含 10-bit HDR / 广色域 / CIImage / 超长尺寸的 UIImage 规范化为标准 8-bit sRGB 图像，
+    /// 彻底杜绝 iOS 15 SwiftUI Image(uiImage:) 渲染全黑的问题
+    static func normalizeForDisplay(_ image: UIImage, maxPixelSize: CGFloat) -> UIImage {
+        let pixelW = image.size.width * image.scale
+        let pixelH = image.size.height * image.scale
+        guard pixelW > 0, pixelH > 0 else { return image }
+
+        let maxSide = max(pixelW, pixelH)
+        let ratio = maxSide > maxPixelSize ? (maxPixelSize / maxSide) : 1.0
+        let targetSize = CGSize(width: max(1, floor(pixelW * ratio)), height: max(1, floor(pixelH * ratio)))
+
+        // 若已是标准 8-bit sRGB CGImage 且尺寸安全、无特殊方向，可直接返回避免多余重绘
+        if let cg = image.cgImage,
+           ratio == 1.0,
+           image.imageOrientation == .up,
+           cg.bitsPerComponent == 8,
+           cg.colorSpace?.name == CGColorSpace.sRGB {
+            return image
+        }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = false
+        format.preferredRange = .standard // 强制 8-bit 标准 SDR/sRGB，根治 10-bit HDR 黑屏
+
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
     }
 

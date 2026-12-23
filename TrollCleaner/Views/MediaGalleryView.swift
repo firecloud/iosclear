@@ -55,6 +55,7 @@ enum MediaSortType: String, CaseIterable, Identifiable {
 
 struct MediaGalleryView: View {
     let mediaItems: [CacheFileItem]
+    let dataRevision: Int
     @ObservedObject var selection: CacheSelectionStore
     let onPreview: (CacheFileItem) -> Void
 
@@ -160,6 +161,9 @@ struct MediaGalleryView: View {
             }
         }
         .onAppear {
+            rebuildFilteredCache()
+        }
+        .onChange(of: dataRevision) { _ in
             rebuildFilteredCache()
         }
         .onChange(of: mediaItems.count) { _ in
@@ -485,7 +489,8 @@ struct MediaThumbnailCell: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .bottomLeading) {
-                Color(.systemGray5)
+                // 使用柔和浅灰底色，防止微信/QQ 透明底黑字表情包显示成纯黑方块
+                Color(white: 0.90)
 
                 if let thumbnail = thumbnail {
                     Image(uiImage: thumbnail)

@@ -60,3 +60,13 @@
 - **新增「全机大文件雷达 & 巨魔系统专清」**：新增 `SystemDeepCleanerService.swift`、`BigFileAndSystemRadarView.swift` 及首页入口，支持一键找出全机 ≥20MB 大视频/大文件、OTA 系统升级包缓存、系统崩溃日志与残留 `.ipa`/`.tipa` 安装包。
 - **QQ/微信画廊新增「时间段筛选」与「App 内多群转发重复文件查重」**。
 - 版本号升级至 `v1.2.0` 并推送自动编译打包。
+
+### v1.2.0 编译验收与成品交付
+- GitHub Actions Run `51269951885`（commit `7424868`）一次编译全步骤通过并发布 `v1.2.0` Release。
+- 已拉取 `TrollCleaner-v1.2.0-iOS15-TrollStore.tipa` 与 `TrollCleaner-v1.2.0-iOS15-TrollStore.ipa`（1,139,723 字节，SHA-256: `96810AF178E3F6B32CB981E1CD4BFD69BDDAACE25348F0384716FA1D02164A6C`）到本地 `dist/` 目录。
+
+### v1.3.0 真机全量 Bug 修复与稳定性升级
+- **修复 Telegram 体积统计虚高 300GB+**：新增 `DiskUsageHelper.swift`，基于 POSIX `lstat` 计算真实 APFS 物理占用（消除流媒体稀疏文件空洞虚高）+ `(st_dev, st_ino)` 硬链接去重 + 容器路径去重 + 符号链接子树跳过，全面接入 `AppDiscoveryService.swift`、`ContainerScanner.swift`、`SystemDeepCleanerService.swift`。
+- **修复视频选择页勾选后回上一级删除无效 & 预览删后残留**：重构 `AppDetailView.swift` 引入共享响应式 `AppDetailController`，在分类选择子页底部直接内置 `FloatingCleanBar`，全工程删除确认改用 iOS 15 100% 稳定的原生 `.alert`（彻底隔离父子弹窗），预览单删或批量清理后即时刷新所有子页面，无需退出重进。
+- **修复相册部分图片全黑**：升级 `PhotoCleanerService.swift` 与 `PhotoAssetPreviewSheet.swift` / `MediaPreviewSheet.swift`，改用单次 `.highQualityFormat` + `requestImageDataAndOrientation` 兜底 + 强制 8-bit sRGB `normalizeForDisplay`（杜绝 10-bit HDR/超长截图黑屏）+ 浅灰背景衬托透明黑字 PNG。
+- **修复全工程审计隐患**：大文件雷达删后同步剔除全局 `deepScanCache` 对应条目；`MediaPreviewService` 全屏图同步 sRGB 规范化；版本号升级至 `v1.3.0` 并推送编译打包。

@@ -2,10 +2,14 @@
 //  AppDetailView.swift
 //  TrollCleaner
 //
-//  单个应用的深度分析与清理控制台（v1.2.0 极速响应重构版）：
-//  - 勾选状态彻底交由 O(1) 增量 CacheSelectionStore 管理，微信/QQ 十万级文件下点选图片/视频毫秒级打勾零卡顿
-//  - 底部清理条独立为 FloatingCleanBar 子视图，勾选变动不再重绘整个父界面
-//  - 分类详情页缓存筛选结果，聊天视频与聊天图片默认 3 列大图缩略图网格浏览
+//  单个应用的深度分析与清理控制台（v1.3.0 响应式状态与稳定删除重构版）：
+//  1. 引入独立共享控制器 AppDetailController，统一驱动「分类清理 / 分类子页 / 图片与视频 / 目录浏览」
+//  2. 修复「在视频选择界面选完视频回到上一级点立即删除无效」：
+//     - 全工程删除确认改用 iOS 15 100% 稳定的原生 .alert 对话框
+//     - 分类子页（视频/图片选择界面）底部直接内置立即清理栏，选完当场可删，退回上一级点删除同样 100% 生效
+//  3. 修复「在视频预览界面点删除后，回到选择界面该视频仍残留」：
+//     - 分类子页不再使用静态值快照，而是实时响应式读取最新 scanResult，删除关闭预览的瞬间立即消失
+//  4. 保持 CacheSelectionStore O(1) 增量计数与独立订阅，微信/QQ 十万文件打勾零卡顿
 //
 
 import SwiftUI
@@ -19,50 +23,156 @@ enum AppDetailTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// 单应用详情页共享响应式控制器（仅在扫描/清理完成后发布变化，不因单次打勾触发整页重绘）
+@MainActor
+final class AppDetailController: ObservableObject {
+    @Published var scanResult: AppDeepScanResult?
+    @Published var isScanning: Bool = false
+    @Published var isCleaning: Bool = false
+    @Published var progressInfo = DeepScanProgress(
+        scannedCount: 0,
+        totalBytesFound: 0,
+        visualMediaCount: 0,
+        currentDirectory: "准备扫描..."
+    )
+    /// 每次扫描或删除后递增，通知所有子视图精准同步最新列表
+    @Published var dataRevision: Int = 0
+
+    /// O(1) 增量勾选存储（独立于 controller 的 objectWillChange，确保打勾零卡顿）
+    let selection = CacheSelectionStore()
+
+    private var scanTask: Task<Void, Never>?
+
+    func loadOrScan(app: AppContainerInfo, viewModel: CleanerViewModel, forceRefresh: Bool) {
+        if !forceRefresh, let cached = viewModel.deepScanCache[app.bundleIdentifier] {
+            self.scanResult = cached
+            self.dataRevision += 1
+            return
+        }
+
+        scanTask?.cancel()
+        isScanning = true
+        selection.clearAll()
+        progressInfo = DeepScanProgress(scannedCount: 0, totalBytesFound: 0, visualMediaCount: 0, currentDirectory: "正在打开容器...")
+
+        scanTask = Task {
+            let result = await ContainerScanner.shared.deepScan(app: app) { [weak self] progress in
+                Task { @MainActor in
+                    self?.progressInfo = progress
+                }
+            }
+            if !Task.isCancelled {
+                self.scanResult = result
+                self.isScanning = false
+                self.dataRevision += 1
+                viewModel.updateDeepScanResult(result)
+            } else {
+                self.isScanning = false
+            }
+        }
+    }
+
+    func cancelScanningIfNeeded() {
+        if isScanning {
+            scanTask?.cancel()
+            isScanning = false
+        }
+    }
+
+    /// 清理当前选中的所有文件（无论在视频选择子页还是上一级详情页点击均 100% 生效）
+    func cleanCurrentSelection(app: AppContainerInfo, viewModel: CleanerViewModel, onFinished: @escaping (String) -> Void) {
+        guard let result = scanResult else { return }
+        let items = selection.resolvedItems(from: result.fileByPath)
+        guard !items.isEmpty else {
+            selection.clearAll()
+            return
+        }
+        executeClean(items: items, app: app, viewModel: viewModel, onFinished: onFinished)
+    }
+
+    /// 执行清理指定文件并实时同步所有子视图（含预览页单删后立刻移除该项）
+    func executeClean(items: [CacheFileItem], app: AppContainerInfo, viewModel: CleanerViewModel, onFinished: @escaping (String) -> Void) {
+        guard !items.isEmpty, !isCleaning else { return }
+        isCleaning = true
+
+        Task {
+            let report = await CleanerService.shared.deleteFiles(items)
+            await MainActor.run {
+                self.isCleaning = false
+                self.selection.removeDeletedPaths(report.deletedPaths)
+
+                // 先同步更新全局 ViewModel，再立即写回本控制器并递增 revision 触发全部子页面瞬间移除已删项
+                viewModel.recordCleanedFiles(for: app.bundleIdentifier, report: report)
+                if let updated = viewModel.deepScanCache[app.bundleIdentifier] {
+                    self.scanResult = updated
+                } else if let current = self.scanResult {
+                    let remaining = current.allFiles.filter { !report.deletedPaths.contains($0.path) }
+                    self.scanResult = AppDeepScanResult(
+                        app: current.app,
+                        allFiles: remaining,
+                        scannedDate: current.scannedDate,
+                        scannedFileCount: remaining.count
+                    )
+                }
+                self.dataRevision += 1
+
+                var msg = "成功清理 \(report.deletedCount) 个文件，释放空间 \(ByteFormatHelper.string(from: report.freedBytes))。"
+                if report.skippedProtectedCount > 0 {
+                    msg += "\n已自动保护跳过 \(report.skippedProtectedCount) 个核心数据文件。"
+                }
+                if report.failedCount > 0 {
+                    msg += "\n另有 \(report.failedCount) 个文件被系统占用未能删除：\(report.firstErrorMessage ?? "权限受限")"
+                }
+                onFinished(msg)
+            }
+        }
+    }
+
+    /// 实时查询某业务分类当前的最新分组（杜绝推送子页使用过期快照）
+    func currentGroup(for category: CacheCategory) -> CategoryGroup? {
+        scanResult?.categorizedGroups.first(where: { $0.category == category })
+    }
+}
+
 struct AppDetailView: View {
     let app: AppContainerInfo
 
     @EnvironmentObject private var viewModel: CleanerViewModel
+    @StateObject private var controller = AppDetailController()
 
     @State private var selectedTab: AppDetailTab = .categories
-    @State private var scanResult: AppDeepScanResult?
-    @State private var isScanning: Bool = false
-    @State private var progressInfo = DeepScanProgress(scannedCount: 0, totalBytesFound: 0, visualMediaCount: 0, currentDirectory: "准备扫描...")
-    @State private var scanTask: Task<Void, Never>?
-
-    /// 使用 @State 持有 O(1) 勾选存储引用，使 AppDetailView 本身不订阅勾选频繁变动（点选时父视图 0 次重绘！）
-    @State private var selection = CacheSelectionStore()
-
     @State private var previewItem: CacheFileItem?
-    @State private var isCleaning: Bool = false
-    @State private var cleanSummaryMessage: String?
+    @State private var cleanAlertMessage: String?
 
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 headerSummarySection
 
-                if isScanning {
+                if controller.isScanning {
                     scanningPlaceholder
-                } else if let result = scanResult {
+                } else if let result = controller.scanResult {
                     switch selectedTab {
                     case .categories:
                         CategoryListTabView(
+                            app: app,
                             result: result,
-                            selection: selection,
+                            controller: controller,
+                            selection: controller.selection,
                             onJumpToGallery: { selectedTab = .mediaGallery },
                             onPreview: { item in previewItem = item }
                         )
                     case .mediaGallery:
                         MediaGalleryView(
                             mediaItems: result.visualMediaItems,
-                            selection: selection,
+                            dataRevision: controller.dataRevision,
+                            selection: controller.selection,
                             onPreview: { item in previewItem = item }
                         )
                     case .directory:
                         DirectoryBrowserView(
                             allFiles: result.allFiles,
-                            selection: selection,
+                            selection: controller.selection,
                             onPreview: { item in previewItem = item }
                         )
                     }
@@ -72,14 +182,13 @@ struct AppDetailView: View {
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
 
-            if scanResult != nil && !isScanning {
+            if controller.scanResult != nil && !controller.isScanning {
                 FloatingCleanBar(
-                    selection: selection,
-                    isCleaning: isCleaning,
+                    selection: controller.selection,
+                    isCleaning: controller.isCleaning,
                     onConfirmClean: {
-                        if let result = scanResult {
-                            let items = selection.resolvedItems(from: result.fileByPath)
-                            executeClean(items: items)
+                        controller.cleanCurrentSelection(app: app, viewModel: viewModel) { msg in
+                            cleanAlertMessage = msg
                         }
                     }
                 )
@@ -89,34 +198,37 @@ struct AppDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button(action: { startDeepScan(forceRefresh: true) }) {
+                Button(action: {
+                    controller.loadOrScan(app: app, viewModel: viewModel, forceRefresh: true)
+                }) {
                     Image(systemName: "arrow.clockwise")
                 }
-                .disabled(isScanning || isCleaning)
+                .disabled(controller.isScanning || controller.isCleaning)
             }
         }
         .onAppear {
-            if let cached = viewModel.deepScanCache[app.bundleIdentifier] {
-                self.scanResult = cached
-            } else {
-                startDeepScan(forceRefresh: false)
+            if controller.scanResult == nil && !controller.isScanning {
+                controller.loadOrScan(app: app, viewModel: viewModel, forceRefresh: false)
+            } else if let cached = viewModel.deepScanCache[app.bundleIdentifier],
+                      cached.scannedFileCount != controller.scanResult?.scannedFileCount {
+                controller.scanResult = cached
+                controller.dataRevision += 1
             }
-        }
-        .onDisappear {
-            scanTask?.cancel()
         }
         .sheet(item: $previewItem) { item in
             MediaPreviewSheet(item: item) { deletedItem in
-                executeClean(items: [deletedItem])
+                controller.executeClean(items: [deletedItem], app: app, viewModel: viewModel) { msg in
+                    cleanAlertMessage = msg
+                }
             }
         }
         .alert("清理完成", isPresented: Binding(
-            get: { cleanSummaryMessage != nil },
-            set: { if !$0 { cleanSummaryMessage = nil } }
+            get: { cleanAlertMessage != nil },
+            set: { if !$0 { cleanAlertMessage = nil } }
         )) {
             Button("好的", role: .cancel) {}
         } message: {
-            Text(cleanSummaryMessage ?? "")
+            Text(cleanAlertMessage ?? "")
         }
     }
 
@@ -142,7 +254,7 @@ struct AppDetailView: View {
                         }
                     }
 
-                    if let result = scanResult {
+                    if let result = controller.scanResult {
                         Text("共 \(result.scannedFileCount) 文件 · 含 \(result.visualMediaItems.count) 个图片/视频 · 可清理 \(ByteFormatHelper.string(from: result.cleanableSize))")
                             .font(.caption)
                             .foregroundColor(.secondary)
@@ -168,7 +280,7 @@ struct AppDetailView: View {
     }
 
     private func tabTitle(_ tab: AppDetailTab) -> String {
-        if tab == .mediaGallery, let count = scanResult?.visualMediaItems.count, count > 0 {
+        if tab == .mediaGallery, let count = controller.scanResult?.visualMediaItems.count, count > 0 {
             return "图片与视频(\(count))"
         }
         return tab.rawValue
@@ -183,13 +295,13 @@ struct AppDetailView: View {
             Text("正在穿透识别容器与无后缀图片/视频...")
                 .font(.headline)
             VStack(spacing: 6) {
-                Text("已分析 \(progressInfo.scannedCount) 个文件 · \(ByteFormatHelper.string(from: progressInfo.totalBytesFound))")
+                Text("已分析 \(controller.progressInfo.scannedCount) 个文件 · \(ByteFormatHelper.string(from: controller.progressInfo.totalBytesFound))")
                     .font(.subheadline)
                     .foregroundColor(.primary)
-                Text("已发现可视图片/视频：\(progressInfo.visualMediaCount) 个")
+                Text("已发现可视图片/视频：\(controller.progressInfo.visualMediaCount) 个")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.accentColor)
-                Text(progressInfo.currentDirectory)
+                Text(controller.progressInfo.currentDirectory)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -199,64 +311,10 @@ struct AppDetailView: View {
         }
         .frame(maxWidth: .infinity)
     }
-
-    // MARK: - 扫描与清理逻辑
-
-    private func startDeepScan(forceRefresh: Bool) {
-        if !forceRefresh, let cached = viewModel.deepScanCache[app.bundleIdentifier] {
-            self.scanResult = cached
-            return
-        }
-
-        scanTask?.cancel()
-        isScanning = true
-        selection.clearAll()
-        progressInfo = DeepScanProgress(scannedCount: 0, totalBytesFound: 0, visualMediaCount: 0, currentDirectory: "正在打开容器...")
-
-        scanTask = Task {
-            let result = await ContainerScanner.shared.deepScan(app: app) { progress in
-                Task { @MainActor in
-                    self.progressInfo = progress
-                }
-            }
-            if !Task.isCancelled {
-                self.scanResult = result
-                self.isScanning = false
-                viewModel.updateDeepScanResult(result)
-            }
-        }
-    }
-
-    private func executeClean(items: [CacheFileItem]) {
-        guard !items.isEmpty else { return }
-        isCleaning = true
-
-        Task {
-            let report = await CleanerService.shared.deleteFiles(items)
-            await MainActor.run {
-                isCleaning = false
-                selection.removeDeletedPaths(report.deletedPaths)
-
-                viewModel.recordCleanedFiles(for: app.bundleIdentifier, report: report)
-                if let updated = viewModel.deepScanCache[app.bundleIdentifier] {
-                    self.scanResult = updated
-                }
-
-                var msg = "成功清理 \(report.deletedCount) 个文件，释放空间 \(ByteFormatHelper.string(from: report.freedBytes))。"
-                if report.skippedProtectedCount > 0 {
-                    msg += "\n已自动保护跳过 \(report.skippedProtectedCount) 个核心数据文件。"
-                }
-                if report.failedCount > 0 {
-                    msg += "\n另有 \(report.failedCount) 个文件被系统占用未能删除：\(report.firstErrorMessage ?? "权限受限")"
-                }
-                cleanSummaryMessage = msg
-            }
-        }
-    }
 }
 
-/// 独立的底部悬浮清理栏（仅自己监听 CacheSelectionStore 增量计数与确认弹窗，0 毫秒响应）
-private struct FloatingCleanBar: View {
+/// 独立的底部悬浮清理栏（使用 iOS 15 100% 稳定触发的 .alert 确认弹窗 + O(1) 增量计数）
+struct FloatingCleanBar: View {
     @ObservedObject var selection: CacheSelectionStore
     let isCleaning: Bool
     let onConfirmClean: () -> Void
@@ -284,7 +342,10 @@ private struct FloatingCleanBar: View {
                 .foregroundColor(.secondary)
             }
 
-            Button(action: { showCleanConfirm = true }) {
+            Button(action: {
+                guard selection.selectedCount > 0 && !isCleaning else { return }
+                showCleanConfirm = true
+            }) {
                 HStack(spacing: 6) {
                     if isCleaning {
                         ProgressView().tint(.white).scaleEffect(0.8)
@@ -306,12 +367,8 @@ private struct FloatingCleanBar: View {
         .padding(.vertical, 12)
         .background(.ultraThinMaterial)
         .overlay(Divider(), alignment: .top)
-        .confirmationDialog(
-            "确认清理选中的 \(selection.selectedCount) 个文件？",
-            isPresented: $showCleanConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("确认删除并释放 \(ByteFormatHelper.string(from: selection.selectedBytes))", role: .destructive) {
+        .alert("确认清理选中的 \(selection.selectedCount) 个文件？", isPresented: $showCleanConfirm) {
+            Button("确认删除 (\(ByteFormatHelper.string(from: selection.selectedBytes)))", role: .destructive) {
                 onConfirmClean()
             }
             Button("取消", role: .cancel) {}
@@ -323,7 +380,9 @@ private struct FloatingCleanBar: View {
 
 /// 独立的分类列表页签视图
 private struct CategoryListTabView: View {
+    let app: AppContainerInfo
     let result: AppDeepScanResult
+    @ObservedObject var controller: AppDetailController
     @ObservedObject var selection: CacheSelectionStore
     let onJumpToGallery: () -> Void
     let onPreview: (CacheFileItem) -> Void
@@ -378,12 +437,13 @@ private struct CategoryListTabView: View {
                 .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             }
 
-            Section(header: Text("按内容分类（点击分类可查看每个文件并预览）")) {
+            Section(header: Text("按内容分类（点击分类可查看每个文件、直接勾选并清理）")) {
                 ForEach(result.categorizedGroups) { group in
                     NavigationLink(destination: CategoryDetailFileListView(
-                        group: group,
-                        selection: selection,
-                        onPreview: onPreview
+                        app: app,
+                        category: group.category,
+                        controller: controller,
+                        selection: selection
                     )) {
                         HStack(spacing: 12) {
                             Button(action: { toggleCategorySelection(group) }) {
@@ -453,16 +513,22 @@ private struct CategoryListTabView: View {
     }
 }
 
-/// 单个业务分类的展开文件清单页（缓存筛选结果，微信/QQ 图片视频网格打勾毫秒级丝滑响应）
+/// 单个业务分类的展开文件清单页（响应式读取最新数据 + 自带底部清理栏 + 预览删除瞬间刷新）
 private struct CategoryDetailFileListView: View {
-    let group: CategoryGroup
+    let app: AppContainerInfo
+    let category: CacheCategory
+    @ObservedObject var controller: AppDetailController
     @ObservedObject var selection: CacheSelectionStore
-    let onPreview: (CacheFileItem) -> Void
+
+    @EnvironmentObject private var viewModel: CleanerViewModel
 
     @State private var searchText: String = ""
     @State private var displayLimit: Int = 200
     @State private var useGridLayout: Bool
     @State private var cachedItems: [CacheFileItem] = []
+    @State private var cachedTotalBytes: Int64 = 0
+    @State private var localPreviewItem: CacheFileItem?
+    @State private var localCleanAlertMessage: String?
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 3),
@@ -470,108 +536,160 @@ private struct CategoryDetailFileListView: View {
         GridItem(.flexible(), spacing: 3)
     ]
 
-    init(group: CategoryGroup, selection: CacheSelectionStore, onPreview: @escaping (CacheFileItem) -> Void) {
-        self.group = group
+    init(app: AppContainerInfo, category: CacheCategory, controller: AppDetailController, selection: CacheSelectionStore) {
+        self.app = app
+        self.category = category
+        self.controller = controller
         self.selection = selection
-        self.onPreview = onPreview
-        let isVisualCat = (group.category == .chatVideos || group.category == .chatImages || group.category == .stickersAndAvatars || group.category == .socialFeeds)
+        let isVisualCat = (category == .chatVideos || category == .chatImages || category == .stickersAndAvatars || category == .socialFeeds)
         self._useGridLayout = State(initialValue: isVisualCat)
-        self._cachedItems = State(initialValue: group.items)
     }
 
     private var hasVisualMedia: Bool {
-        group.items.contains { $0.mediaKind.isVisualMedia }
+        cachedItems.contains { $0.mediaKind.isVisualMedia }
     }
 
     var body: some View {
-        Group {
-            if useGridLayout && hasVisualMedia {
-                ScrollView {
-                    HStack {
-                        Text("共 \(cachedItems.count) 项 · \(ByteFormatHelper.string(from: group.totalSize)) · 点图预览 / 点圆点勾选")
-                            .font(.caption)
+        ZStack(alignment: .bottom) {
+            Group {
+                if cachedItems.isEmpty {
+                    VStack(spacing: 12) {
+                        Spacer()
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 44))
+                            .foregroundColor(.green)
+                        Text("该分类已清空或无匹配文件")
+                            .font(.subheadline)
                             .foregroundColor(.secondary)
                         Spacer()
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-
-                    LazyVGrid(columns: gridColumns, spacing: 3) {
-                        ForEach(Array(cachedItems.prefix(displayLimit))) { item in
-                            MediaThumbnailCell(
-                                item: item,
-                                isSelected: selection.contains(item.path),
-                                isSelectionMode: false,
-                                onTapCell: { onPreview(item) },
-                                onTapCheck: {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    selection.toggle(item)
-                                }
-                            )
+                    .frame(maxWidth: .infinity)
+                    .background(Color(.systemGroupedBackground).ignoresSafeArea())
+                } else if useGridLayout && hasVisualMedia {
+                    ScrollView {
+                        HStack {
+                            Text("共 \(cachedItems.count) 项 · \(ByteFormatHelper.string(from: cachedTotalBytes)) · 点图预览 / 点圆点勾选")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Spacer()
                         }
-                    }
-                    .padding(.horizontal, 3)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
 
-                    if cachedItems.count > displayLimit {
-                        Button("加载更多（剩余 \(cachedItems.count - displayLimit) 项）") {
-                            displayLimit += 200
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(Color(.secondarySystemGroupedBackground))
-                        .cornerRadius(10)
-                        .padding(12)
-                    }
-
-                    Color.clear.frame(height: 82)
-                }
-                .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            } else {
-                List {
-                    if group.category == .protectedData {
-                        Section {
-                            HStack(spacing: 10) {
-                                Image(systemName: "lock.shield.fill")
-                                    .foregroundColor(.red)
-                                Text("此分类包含聊天记录数据库与登录配置文件，系统已锁定禁止勾选删除，以防数据损坏。")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
+                        LazyVGrid(columns: gridColumns, spacing: 3) {
+                            ForEach(Array(cachedItems.prefix(displayLimit))) { item in
+                                MediaThumbnailCell(
+                                    item: item,
+                                    isSelected: selection.contains(item.path),
+                                    isSelectionMode: false,
+                                    onTapCell: { localPreviewItem = item },
+                                    onTapCheck: {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        selection.toggle(item)
+                                    }
+                                )
                             }
                         }
-                    }
-
-                    Section(header: Text("共 \(cachedItems.count) 个文件 · \(ByteFormatHelper.string(from: group.totalSize))")) {
-                        ForEach(Array(cachedItems.prefix(displayLimit))) { item in
-                            FileItemRowView(
-                                item: item,
-                                isSelected: selection.contains(item.path),
-                                onToggleSelect: {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    selection.toggle(item)
-                                },
-                                onTapPreview: { onPreview(item) }
-                            )
-                        }
+                        .padding(.horizontal, 3)
 
                         if cachedItems.count > displayLimit {
                             Button("加载更多（剩余 \(cachedItems.count - displayLimit) 项）") {
                                 displayLimit += 200
                             }
                             .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color(.secondarySystemGroupedBackground))
+                            .cornerRadius(10)
+                            .padding(12)
+                        }
+
+                        Color.clear.frame(height: 82)
+                    }
+                    .background(Color(.systemGroupedBackground).ignoresSafeArea())
+                } else {
+                    List {
+                        if category == .protectedData {
+                            Section {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "lock.shield.fill")
+                                        .foregroundColor(.red)
+                                    Text("此分类包含聊天记录数据库与登录配置文件，系统已锁定禁止勾选删除，以防数据损坏。")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
+
+                        Section(header: Text("共 \(cachedItems.count) 个文件 · \(ByteFormatHelper.string(from: cachedTotalBytes))")) {
+                            ForEach(Array(cachedItems.prefix(displayLimit))) { item in
+                                FileItemRowView(
+                                    item: item,
+                                    isSelected: selection.contains(item.path),
+                                    onToggleSelect: {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        selection.toggle(item)
+                                    },
+                                    onTapPreview: { localPreviewItem = item }
+                                )
+                            }
+
+                            if cachedItems.count > displayLimit {
+                                Button("加载更多（剩余 \(cachedItems.count - displayLimit) 项）") {
+                                    displayLimit += 200
+                                }
+                                .font(.subheadline.weight(.medium))
+                            }
+                        }
+
+                        Section {
+                            Color.clear.frame(height: 68)
+                                .listRowBackground(Color.clear)
                         }
                     }
+                    .listStyle(.insetGrouped)
                 }
-                .listStyle(.insetGrouped)
+            }
+
+            // 在视频/图片选择子页底部直接内置「立即清理」栏，选完即可当场删除，无需再返回上一级！
+            if category != .protectedData {
+                FloatingCleanBar(
+                    selection: selection,
+                    isCleaning: controller.isCleaning,
+                    onConfirmClean: {
+                        controller.cleanCurrentSelection(app: app, viewModel: viewModel) { msg in
+                            localCleanAlertMessage = msg
+                        }
+                    }
+                )
             }
         }
-        .navigationTitle(group.category.rawValue)
+        .navigationTitle(category.rawValue)
         .searchable(text: $searchText, prompt: "按文件名、目录或类型搜索")
+        .onAppear {
+            rebuildFilteredItems(query: searchText)
+        }
         .onChange(of: searchText) { newQuery in
             rebuildFilteredItems(query: newQuery)
         }
-        .onChange(of: group.items.count) { _ in
+        .onChange(of: controller.dataRevision) { _ in
+            // 预览页单删或批量清理后，立即同步移除已删条目！
             rebuildFilteredItems(query: searchText)
+        }
+        .sheet(item: $localPreviewItem) { item in
+            MediaPreviewSheet(item: item) { deletedItem in
+                controller.executeClean(items: [deletedItem], app: app, viewModel: viewModel) { msg in
+                    localCleanAlertMessage = msg
+                }
+            }
+        }
+        .alert("清理完成", isPresented: Binding(
+            get: { localCleanAlertMessage != nil },
+            set: { if !$0 { localCleanAlertMessage = nil } }
+        )) {
+            Button("好的", role: .cancel) {}
+        } message: {
+            Text(localCleanAlertMessage ?? "")
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -581,7 +699,7 @@ private struct CategoryDetailFileListView: View {
                             Image(systemName: useGridLayout ? "list.bullet" : "square.grid.2x2")
                         }
                     }
-                    if group.category != .protectedData {
+                    if category != .protectedData && !cachedItems.isEmpty {
                         Button(isAllSelected ? "取消全选" : "全选本类") {
                             toggleAll()
                         }
@@ -592,16 +710,18 @@ private struct CategoryDetailFileListView: View {
     }
 
     private func rebuildFilteredItems(query: String) {
+        let source = controller.currentGroup(for: category)?.items ?? []
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty {
-            cachedItems = group.items
+            cachedItems = source
         } else {
-            cachedItems = group.items.filter {
+            cachedItems = source.filter {
                 $0.fileName.lowercased().contains(q) ||
                 $0.relativePath.lowercased().contains(q) ||
                 $0.hintLabel.lowercased().contains(q)
             }
         }
+        cachedTotalBytes = cachedItems.reduce(0) { $0 + $1.size }
     }
 
     private var isAllSelected: Bool {

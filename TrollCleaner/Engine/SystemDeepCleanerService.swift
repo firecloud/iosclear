@@ -60,10 +60,9 @@ final class SystemDeepCleanerService {
             let fm = FileManager.default
             var bigFiles: [BigFileRadarItem] = []
             var residualPackages: [CacheFileItem] = []
-            let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
-            let keySet = Set(keys)
+            var seenInodes = Set<FileInodeKey>()
 
-            // 1. 扫描所有应用容器，抓出大文件与残留 .ipa/.tipa 安装包
+            // 1. 扫描所有应用容器，抓出大文件与残留 .ipa/.tipa 安装包（使用 APFS 真实物理大小 + 硬链接去重）
             let totalApps = max(1, apps.count)
             for (idx, app) in apps.enumerated() {
                 if Task.isCancelled { break }
@@ -71,35 +70,44 @@ final class SystemDeepCleanerService {
                     onProgress("正在扫描大文件 (\(idx + 1)/\(totalApps))：\(app.displayName)", Double(idx) / Double(totalApps) * 0.8)
                 }
 
-                for (containerLabel, rootPath) in app.allRootContainers {
+                let roots = DiskUsageHelper.deduplicateRootContainers(app.allRootContainers)
+                for (containerLabel, rootPath) in roots {
                     let rootURL = URL(fileURLWithPath: rootPath)
                     let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
 
                     guard let enumerator = fm.enumerator(
                         at: rootURL,
-                        includingPropertiesForKeys: keys,
+                        includingPropertiesForKeys: [.isSymbolicLinkKey],
                         options: [],
                         errorHandler: { _, _ in true }
                     ) else { continue }
 
                     while let obj = enumerator.nextObject() {
                         if Task.isCancelled { break }
-                        guard let fileURL = obj as? URL,
-                              let values = try? fileURL.resourceValues(forKeys: keySet),
-                              values.isRegularFile == true,
-                              values.isSymbolicLink != true else { continue }
+                        guard let fileURL = obj as? URL else { continue }
+                        let fullPath = fileURL.path
+                        guard let st = DiskUsageHelper.statFile(atPath: fullPath) else { continue }
 
-                        let size = Int64(values.fileSize ?? 0)
+                        if st.isSymbolicLink {
+                            enumerator.skipDescendants()
+                            continue
+                        }
+                        guard st.isRegularFile, st.physicalSize > 0 else { continue }
+
+                        if st.linkCount > 1 {
+                            guard seenInodes.insert(st.inodeKey).inserted else { continue }
+                        }
+
+                        let size = st.physicalSize
                         let fileName = fileURL.lastPathComponent
                         let ext = (fileName as NSString).pathExtension.lowercased()
                         let isPackage = (ext == "ipa" || ext == "tipa" || ext == "deb")
 
-                        // 只处理大文件（>= 阈值）或残留安装包（>= 1MB）
+                        // 只处理真实物理占用达标的大文件或残留安装包
                         guard size >= minFileSizeBytes || (isPackage && size >= 1 * 1024 * 1024) else { continue }
 
-                        let fullPath = fileURL.path
                         let rel = fullPath.hasPrefix(rootPrefix) ? String(fullPath.dropFirst(rootPrefix.count)) : fileName
-                        let modDate = values.contentModificationDate ?? Date.distantPast
+                        let modDate = st.modificationDate
 
                         let magic = MagicBytesDetector.detect(path: fullPath, fileName: fileName, fileSize: size)
                         let cls = AppRuleEngine.classify(
@@ -214,32 +222,35 @@ final class SystemDeepCleanerService {
 
     private static func scanSystemDirectoryFiles(paths: [String], label: String, category: CacheCategory) -> [CacheFileItem] {
         let fm = FileManager.default
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
-        let keySet = Set(keys)
         var results: [CacheFileItem] = []
+        var seenInodes = Set<FileInodeKey>()
 
         for rootPath in paths {
             guard fm.fileExists(atPath: rootPath) else { continue }
             let rootURL = URL(fileURLWithPath: rootPath)
             guard let enumerator = fm.enumerator(
                 at: rootURL,
-                includingPropertiesForKeys: keys,
+                includingPropertiesForKeys: [.isSymbolicLinkKey],
                 options: [],
                 errorHandler: { _, _ in true }
             ) else { continue }
 
             while let obj = enumerator.nextObject() {
-                guard let fileURL = obj as? URL,
-                      let values = try? fileURL.resourceValues(forKeys: keySet),
-                      values.isRegularFile == true,
-                      values.isSymbolicLink != true else { continue }
-
-                let size = Int64(values.fileSize ?? 0)
-                if size <= 0 { continue }
-
+                guard let fileURL = obj as? URL else { continue }
                 let fullPath = fileURL.path
+                guard let st = DiskUsageHelper.statFile(atPath: fullPath) else { continue }
+                if st.isSymbolicLink {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                guard st.isRegularFile, st.physicalSize > 0 else { continue }
+                if st.linkCount > 1 {
+                    guard seenInodes.insert(st.inodeKey).inserted else { continue }
+                }
+
+                let size = st.physicalSize
                 let fileName = fileURL.lastPathComponent
-                let modDate = values.contentModificationDate ?? Date.distantPast
+                let modDate = st.modificationDate
                 let magic = MagicBytesDetector.detect(path: fullPath, fileName: fileName, fileSize: size)
 
                 results.append(CacheFileItem(

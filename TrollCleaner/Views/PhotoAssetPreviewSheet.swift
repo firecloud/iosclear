@@ -147,6 +147,8 @@ struct PhotoAssetPreviewSheet: View {
                         Image(uiImage: img)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
+                            // 为透明底黑字/熊猫头 PNG 提供柔和浅灰底色，防止在暗黑预览背景下变“全黑”
+                            .background(Color(white: 0.92))
                             .frame(
                                 width: geo.size.width * zoomScale,
                                 height: geo.size.height * zoomScale
@@ -212,7 +214,8 @@ struct PhotoAssetThumbnailView: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            Color(.systemGray5)
+            // 使用柔和浅灰底色，确保透明底黑字/熊猫头 PNG 在网格中清晰可见不发黑
+            Color(white: 0.90)
 
             if let image = image {
                 Image(uiImage: image)

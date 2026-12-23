@@ -245,6 +245,7 @@ struct BigFileAndSystemRadarView: View {
                 isCleaning = false
                 selection.removeDeletedPaths(report.deletedPaths)
                 viewModel.totalFreedInSession += report.freedBytes
+                viewModel.removePathsAcrossAllDeepCaches(report.deletedPaths)
                 viewModel.refreshEnvironment()
 
                 if let old = result {
@@ -426,11 +427,7 @@ private struct RadarFloatingCleanBar: View {
         .padding(.vertical, 12)
         .background(.ultraThinMaterial)
         .overlay(Divider(), alignment: .top)
-        .confirmationDialog(
-            "确认删除选中的 \(selection.selectedCount) 项？",
-            isPresented: $showConfirm,
-            titleVisibility: .visible
-        ) {
+        .alert("确认删除选中的 \(selection.selectedCount) 项？", isPresented: $showConfirm) {
             Button("确认删除并释放 \(ByteFormatHelper.string(from: selection.selectedBytes))", role: .destructive) {
                 onConfirmClean()
             }

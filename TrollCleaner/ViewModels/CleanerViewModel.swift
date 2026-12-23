@@ -196,12 +196,17 @@ final class CleanerViewModel: ObservableObject {
 
         if let cached = deepScanCache[bundleId] {
             let remaining = cached.allFiles.filter { !report.deletedPaths.contains($0.path) }
+            let tempResult = AppDeepScanResult(
+                app: cached.app,
+                allFiles: remaining,
+                scannedDate: cached.scannedDate,
+                scannedFileCount: remaining.count
+            )
             var updatedApp = cached.app
-            updatedApp.totalContainerSize = remaining.reduce(0) { $0 + $1.size }
-            updatedApp.cleanableSize = remaining.filter { $0.isDeletable }.reduce(0) { $0 + $1.size }
-            let visuals = remaining.filter { $0.mediaKind.isVisualMedia && $0.isDeletable }
-            updatedApp.visualMediaCount = visuals.count
-            updatedApp.visualMediaSize = visuals.reduce(0) { $0 + $1.size }
+            updatedApp.totalContainerSize = tempResult.totalSize
+            updatedApp.cleanableSize = tempResult.cleanableSize
+            updatedApp.visualMediaCount = tempResult.visualMediaItems.count
+            updatedApp.visualMediaSize = tempResult.visualMediaItems.reduce(0) { $0 + $1.size }
 
             let newResult = AppDeepScanResult(
                 app: updatedApp,
@@ -210,6 +215,37 @@ final class CleanerViewModel: ObservableObject {
                 scannedFileCount: remaining.count
             )
             updateDeepScanResult(newResult)
+        }
+    }
+
+    /// 大文件雷达跨 App 删除文件后，同步从全部已缓存的 App 深度扫描结果中剔除已删文件
+    func removePathsAcrossAllDeepCaches(_ deletedPaths: Set<String>) {
+        guard !deletedPaths.isEmpty else { return }
+        let affectedBundleIds = Array(deepScanCache.keys)
+        for bundleId in affectedBundleIds {
+            guard let cached = deepScanCache[bundleId] else { continue }
+            let remaining = cached.allFiles.filter { !deletedPaths.contains($0.path) }
+            if remaining.count != cached.allFiles.count {
+                let tempResult = AppDeepScanResult(
+                    app: cached.app,
+                    allFiles: remaining,
+                    scannedDate: cached.scannedDate,
+                    scannedFileCount: remaining.count
+                )
+                var updatedApp = cached.app
+                updatedApp.totalContainerSize = tempResult.totalSize
+                updatedApp.cleanableSize = tempResult.cleanableSize
+                updatedApp.visualMediaCount = tempResult.visualMediaItems.count
+                updatedApp.visualMediaSize = tempResult.visualMediaItems.reduce(0) { $0 + $1.size }
+
+                let newResult = AppDeepScanResult(
+                    app: updatedApp,
+                    allFiles: remaining,
+                    scannedDate: cached.scannedDate,
+                    scannedFileCount: remaining.count
+                )
+                updateDeepScanResult(newResult)
+            }
         }
     }
 }
