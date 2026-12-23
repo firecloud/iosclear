@@ -73,7 +73,7 @@ final class PhotoCleanerService {
             onProgress(PhotoScanProgress(stageText: "正在读取系统相册目录...", progress: 0.05, detailText: "获取全部照片与视频列表"))
 
             // 1. 预先获取特殊智能相簿的资产 ID 集合（屏幕录制、自拍、人像）
-            let screenRecordingIds = self.fetchAssetIdentifiers(subtype: .smartAlbumScreenRecordings)
+            let screenRecordingIds = self.fetchScreenRecordingAssetIdentifiers()
             let selfieIds = self.fetchAssetIdentifiers(subtype: .smartAlbumSelfPortraits)
             let portraitIds = self.fetchAssetIdentifiers(subtype: .smartAlbumDepthEffect)
 
@@ -133,7 +133,8 @@ final class PhotoCleanerService {
                     if size >= largeVideoThreshold {
                         largeVideos.append(item)
                     }
-                    if screenRecordingIds.contains(asset.localIdentifier) {
+                    let origName = PHAssetResource.assetResources(for: asset).first?.originalFilename.lowercased() ?? ""
+                    if screenRecordingIds.contains(asset.localIdentifier) || origName.hasPrefix("rpreplay_") {
                         screenRecordings.append(item)
                     }
                 } else {
@@ -381,6 +382,21 @@ final class PhotoCleanerService {
     }
 
     // MARK: - 内部辅助方法
+
+    private func fetchScreenRecordingAssetIdentifiers() -> Set<String> {
+        var ids = Set<String>()
+        let collections = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .any, options: nil)
+        collections.enumerateObjects { collection, _, _ in
+            let title = (collection.localizedTitle ?? "").lowercased()
+            if title.contains("屏幕录制") || title.contains("screen recording") || title.contains("螢幕錄影") {
+                let assets = PHAsset.fetchAssets(in: collection, options: nil)
+                assets.enumerateObjects { asset, _, _ in
+                    ids.insert(asset.localIdentifier)
+                }
+            }
+        }
+        return ids
+    }
 
     private func fetchAssetIdentifiers(subtype: PHAssetCollectionSubtype) -> Set<String> {
         var ids = Set<String>()

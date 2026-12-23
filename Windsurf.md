@@ -43,3 +43,6 @@
 - 新增 `PhotoCleanerView.swift`、`DuplicateGroupListView.swift`、`PhotoCategoryDetailView.swift`、`PhotoAssetPreviewSheet.swift`，并在主 TabBar 与首页接入「相册清理」入口。
 - 升级 `MediaPreviewService.swift`、`MediaGalleryView.swift`、`MediaPreviewSheet.swift`、`DirectoryBrowserView.swift`、`AppDetailView.swift`：为 QQ/微信视频提供伴生封面 + 零拷贝软链 + 0644 临时抓帧三重缩略图保障，视频缩略图直接呈现封面、播放角标与时长，聊天视频/图片分类默认大图网格浏览。
 - 版本号升级至 `v1.1.0`，推送 GitHub Actions 自动编译打包并发布 `v1.1.0` Release。
+
+### 修复 v1.1.0 唯一编译错误（屏幕录制识别）
+- `PHAssetCollectionSubtype` 公开枚举不含 `.smartAlbumScreenRecordings`，改为通过遍历系统 `.smartAlbum` 匹配「屏幕录制 / Screen Recordings」智能相簿 + 原始文件名 `RPReplay_` 前缀双重精准识别，并重新推送编译打包。
