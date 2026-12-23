@@ -19,3 +19,6 @@
 
 ### 修复 GitHub Actions Runner
 - `macos-14` 已停止支持，将 `.github/workflows/build.yml` 中的 `runs-on` 更新为 `macos-latest` 并重新推送触发编译。
+
+### 优化 Runner 镜像为 macos-15
+- `macos-latest`（macOS 26）队列长时间等待，显式切换为更稳定且对 iOS 15.0 部署目标兼容极佳的 `macos-15`。
