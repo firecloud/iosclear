@@ -69,8 +69,8 @@ final class CleanerService {
             var firstError: String?
 
             for item in items {
-                // 硬性安全防护：核心数据库和配置文件绝不允许删除
-                guard item.isDeletable else {
+                // 硬性安全防护：核心数据库/配置文件 及 用户保护白名单绝不允许删除
+                guard item.isDeletable, !WhitelistStore.shared.isProtected(item.path) else {
                     skippedProtected += 1
                     continue
                 }

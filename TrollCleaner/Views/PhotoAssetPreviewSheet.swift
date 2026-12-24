@@ -14,6 +14,8 @@ struct PhotoAssetPreviewSheet: View {
     let onDelete: (PhotoAssetItem) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var photoVM: PhotoCleanerViewModel
+    @ObservedObject private var whitelist = WhitelistStore.shared
 
     @State private var fullImage: UIImage?
     @State private var player: AVPlayer?
@@ -21,6 +23,11 @@ struct PhotoAssetPreviewSheet: View {
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var showInfo: Bool = true
+    @State private var showCompressorSheet: Bool = false
+
+    private var isWhitelisted: Bool {
+        whitelist.isProtected(item.id)
+    }
 
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -51,6 +58,14 @@ struct PhotoAssetPreviewSheet: View {
                                         .background(Color.yellow.opacity(0.25))
                                         .foregroundColor(.yellow)
                                         .cornerRadius(4)
+                                } else if let bad = item.qualityIssueReason {
+                                    Text(bad)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.orange.opacity(0.25))
+                                        .foregroundColor(.orange)
+                                        .cornerRadius(4)
                                 }
                                 Spacer()
                                 Text(item.formattedSize)
@@ -74,28 +89,71 @@ struct PhotoAssetPreviewSheet: View {
                         .background(Color.black.opacity(0.82))
                     }
 
-                    // 底部操作栏
-                    HStack {
+                    // 底部操作栏（含白名单保护、视频 HEVC 压缩瘦身、移入最近删除）
+                    HStack(spacing: 10) {
                         Button(action: {
-                            player?.pause()
-                            onDelete(item)
-                            dismiss()
+                            whitelist.toggleProtection(for: item)
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         }) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "trash.fill")
-                                Text("移入系统「最近删除」(\(item.formattedSize))")
-                                    .fontWeight(.semibold)
+                            VStack(spacing: 3) {
+                                Image(systemName: isWhitelisted ? "lock.shield.fill" : "shield")
+                                Text(isWhitelisted ? "已保护" : "白名单")
+                                    .font(.caption2)
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Color.red)
-                            .foregroundColor(.white)
-                            .cornerRadius(12)
+                            .frame(width: 62)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.14))
+                            .foregroundColor(isWhitelisted ? .yellow : .white)
+                            .cornerRadius(10)
+                        }
+
+                        if item.isVideo {
+                            Button(action: {
+                                player?.pause()
+                                showCompressorSheet = true
+                            }) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "wand.and.stars")
+                                    Text("压缩瘦身")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color.blue)
+                                .foregroundColor(.white)
+                                .cornerRadius(12)
+                            }
+                        }
+
+                        if !isWhitelisted {
+                            Button(action: {
+                                player?.pause()
+                                onDelete(item)
+                                dismiss()
+                            }) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "trash.fill")
+                                    Text(item.isVideo ? "删除 (\(item.formattedSize))" : "移入「最近删除」(\(item.formattedSize))")
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color.red)
+                                .foregroundColor(.white)
+                                .cornerRadius(12)
+                            }
                         }
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(Color.black.opacity(0.92))
+                }
+            }
+            .sheet(isPresented: $showCompressorSheet) {
+                VideoCompressorSheet(item: item, photoVM: photoVM) {
+                    photoVM.startScan()
+                    dismiss()
                 }
             }
             .navigationTitle(item.isVideo ? "视频预览" : "照片预览")

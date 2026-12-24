@@ -69,6 +69,7 @@ final class PhotoCleanerViewModel: ObservableObject {
         let (deletedIds, freed) = try await PhotoCleanerService.shared.deleteAssets(items)
         guard !deletedIds.isEmpty else { return (0, 0) }
         totalFreedBytesInSession += freed
+        StorageLedgerStore.shared.recordClean(moduleTitle: "相册智能清理", deletedCount: deletedIds.count, freedBytes: freed)
 
         if let old = snapshot {
             let remainingAll = old.allAssets.filter { !deletedIds.contains($0.id) }

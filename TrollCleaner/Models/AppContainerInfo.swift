@@ -185,7 +185,7 @@ final class CacheSelectionStore: ObservableObject {
     }
 
     func toggle(_ item: CacheFileItem) {
-        guard item.isDeletable else { return }
+        guard item.isDeletable, !WhitelistStore.shared.isProtected(item.path) else { return }
         if selectedPaths.contains(item.path) {
             selectedPaths.remove(item.path)
             let removedSize = sizeByPath.removeValue(forKey: item.path) ?? item.size
@@ -202,7 +202,7 @@ final class CacheSelectionStore: ObservableObject {
     func selectMany(_ items: [CacheFileItem]) {
         var addedBytes: Int64 = 0
         var changed = false
-        for item in items where item.isDeletable {
+        for item in items where item.isDeletable && !WhitelistStore.shared.isProtected(item.path) {
             if !selectedPaths.contains(item.path) {
                 selectedPaths.insert(item.path)
                 sizeByPath[item.path] = item.size

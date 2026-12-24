@@ -103,6 +103,7 @@ enum CacheCategory: String, CaseIterable, Hashable, Identifiable {
     case receivedFiles = "接收的文件"
     case voiceMessages = "语音消息"
     case stickersAndAvatars = "表情与头像缓存"
+    case miniAppsAndAds = "小程序与开屏广告"
     case socialFeeds = "动态/空间/朋友圈缓存"
     case systemCache = "系统与常规缓存"
     case webAndLogs = "网页与日志缓存"
@@ -120,6 +121,7 @@ enum CacheCategory: String, CaseIterable, Hashable, Identifiable {
         case .receivedFiles: return "folder.fill.badge.person.crop"
         case .voiceMessages: return "mic.fill"
         case .stickersAndAvatars: return "face.smiling"
+        case .miniAppsAndAds: return "app.badge"
         case .socialFeeds: return "sparkles"
         case .systemCache: return "internaldrive"
         case .webAndLogs: return "globe"
@@ -137,6 +139,7 @@ enum CacheCategory: String, CaseIterable, Hashable, Identifiable {
         case .receivedFiles: return .teal
         case .voiceMessages: return .orange
         case .stickersAndAvatars: return .purple
+        case .miniAppsAndAds: return .orange
         case .socialFeeds: return .indigo
         case .systemCache: return .green
         case .webAndLogs: return .cyan
@@ -154,6 +157,7 @@ enum CacheCategory: String, CaseIterable, Hashable, Identifiable {
         case .receivedFiles: return "聊天中接收的文档、PDF、压缩包等"
         case .voiceMessages: return "历史语音消息缓存（AMR / SILK 等）"
         case .stickersAndAvatars: return "好友头像、群头像、表情包，删后可自动重新加载"
+        case .miniAppsAndAds: return "微信小程序离线包、开屏广告视频与热更新缓存，清理安全"
         case .socialFeeds: return "刷朋友圈/QQ空间/看点时留下的图影缓存"
         case .systemCache: return "Library/Caches 目录下的常规可再生缓存"
         case .webAndLogs: return "内置浏览器缓存与运行诊断日志，可放心清理"
@@ -172,12 +176,13 @@ enum CacheCategory: String, CaseIterable, Hashable, Identifiable {
         case .socialFeeds: return 2
         case .receivedFiles: return 3
         case .stickersAndAvatars: return 4
-        case .systemCache: return 5
-        case .webAndLogs: return 6
-        case .tempFiles: return 7
-        case .voiceMessages: return 8
-        case .appGroupCache: return 9
-        case .otherData: return 10
+        case .miniAppsAndAds: return 5
+        case .systemCache: return 6
+        case .webAndLogs: return 7
+        case .tempFiles: return 8
+        case .voiceMessages: return 9
+        case .appGroupCache: return 10
+        case .otherData: return 11
         case .protectedData: return 99
         }
     }

@@ -12,6 +12,7 @@ import Photos
 /// 相册清理分类类型
 enum PhotoCategoryType: String, CaseIterable, Identifiable, Hashable {
     case memes = "疑似表情包/斗图"
+    case badQuality = "模糊与全黑废片"
     case largeVideos = "超大视频 (≥50MB)"
     case allVideos = "全部视频"
     case screenshots = "屏幕截图"
@@ -27,6 +28,7 @@ enum PhotoCategoryType: String, CaseIterable, Identifiable, Hashable {
     var systemIcon: String {
         switch self {
         case .memes: return "face.smiling.fill"
+        case .badQuality: return "eye.slash.fill"
         case .largeVideos: return "flame.fill"
         case .allVideos: return "film.fill"
         case .screenshots: return "camera.viewfinder"
@@ -42,6 +44,7 @@ enum PhotoCategoryType: String, CaseIterable, Identifiable, Hashable {
     var tintColor: Color {
         switch self {
         case .memes: return .yellow
+        case .badQuality: return .gray
         case .largeVideos: return .red
         case .allVideos: return .pink
         case .screenshots: return .blue
@@ -57,7 +60,8 @@ enum PhotoCategoryType: String, CaseIterable, Identifiable, Hashable {
     var subtitle: String {
         switch self {
         case .memes: return "智能识别 GIF 动图、熊猫头、白底梗图、小尺寸斗图与贴纸"
-        case .largeVideos: return "按体积降序排列，最容易一次腾出几 GB 空间"
+        case .badQuality: return "自动识别手抖模糊、口袋误拍全黑与测光翻车过曝废片"
+        case .largeVideos: return "按体积降序排列，支持 HEVC 压缩瘦身或一键清理"
         case .allVideos: return "系统相册中的全部视频，支持预览播放清理"
         case .screenshots: return "日常随手截屏积累最快，可批量勾选清理"
         case .screenRecordings: return "历史录屏文件，通常体积较大且用完即废"
@@ -85,6 +89,8 @@ struct PhotoAssetItem: Identifiable, Hashable {
     let isBurst: Bool
     /// 若被智能识别为表情包，则附带识别依据标签（如 "GIF 动图"、"白底/黑白熊猫头"）
     var memeReason: String? = nil
+    /// 若被智能识别为模糊/全黑/过曝废片，则附带原因标签
+    var qualityIssueReason: String? = nil
 
     var resolutionText: String {
         "\(pixelWidth)×\(pixelHeight)"

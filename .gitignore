@@ -9,3 +9,4 @@ dist/*.tipa
 *.dSYM.zip
 xcuserdata/
 *.xcuserstate
+ThirdParty/SilkDecoder/

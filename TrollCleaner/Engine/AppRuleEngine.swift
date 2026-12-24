@@ -147,9 +147,15 @@ enum AppRuleEngine {
             return ClassificationOutput(category: .stickersAndAvatars, safetyLevel: .safe, hintLabel: "QQ 表情/头像 · \(prefixTag)")
         }
 
+        // QQ 小程序 / 厘米秀 / 开屏广告缓存
+        if lowerPath.contains("miniapp") || lowerPath.contains("cmshow") ||
+            lowerPath.contains("splash") || lowerPath.contains("launchad") || lowerPath.contains("adcache") {
+            return ClassificationOutput(category: .miniAppsAndAds, safetyLevel: .safe, hintLabel: "QQ 小程序/广告缓存 · \(prefixTag)")
+        }
+
         // QQ 空间 / 频道 / 小世界动态缓存
         if lowerPath.contains("qzone") || lowerPath.contains("qcircle") ||
-            lowerPath.contains("guild") || lowerPath.contains("kandian") || lowerPath.contains("miniapp") {
+            lowerPath.contains("guild") || lowerPath.contains("kandian") {
             let level: SafetyLevel = magic.kind.isVisualMedia ? .reviewMedia : .safe
             return ClassificationOutput(category: .socialFeeds, safetyLevel: level, hintLabel: "QQ 动态/频道缓存 · \(prefixTag)")
         }
@@ -189,6 +195,12 @@ enum AppRuleEngine {
             if magic.kind == .image {
                 return ClassificationOutput(category: .chatImages, safetyLevel: .reviewMedia, hintLabel: "微信视频封面 · \(prefixTag)")
             }
+        }
+
+        // 微信小程序离线包与缓存（AppBrand / WAApp / wxa / 开屏广告）
+        if lowerPath.contains("appbrand") || lowerPath.contains("/waapp") ||
+            lowerPath.contains("wxapkg") || lowerPath.contains("splashad") || lowerPath.contains("/ad/") {
+            return ClassificationOutput(category: .miniAppsAndAds, safetyLevel: .safe, hintLabel: "微信小程序/广告包 · \(prefixTag)")
         }
 
         // 微信朋友圈 / 视频号缓存（/Sns/ /Finder/ /wc/）
@@ -231,6 +243,14 @@ enum AppRuleEngine {
         magic: MagicDetectionResult
     ) -> ClassificationOutput {
         let desc = magic.formatDescription
+
+        // 开屏广告、小程序、热更新包（抖音/B站/淘宝/小红书/微博等通用命中）
+        if lowerPath.contains("splashad") || lowerPath.contains("launchad") ||
+            lowerPath.contains("adcache") || lowerPath.contains("ttad") ||
+            lowerPath.contains("miniapp") || lowerPath.contains("appbrand") ||
+            lowerPath.contains("bundle_cache") || lowerPath.contains("/ads/") {
+            return ClassificationOutput(category: .miniAppsAndAds, safetyLevel: .safe, hintLabel: "开屏广告/小程序缓存 · \(desc)")
+        }
 
         // tmp 临时目录
         if lowerPath.hasPrefix("tmp/") {

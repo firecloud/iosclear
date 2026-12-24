@@ -118,6 +118,7 @@ final class CleanerViewModel: ObservableObject {
                 self.apps = self.sortApps(results)
                 self.isScanningApps = false
                 self.scanProgress = 1.0
+                StorageLedgerStore.shared.updateScanSnapshot(apps: self.apps)
                 let totalCacheStr = ByteFormatHelper.string(from: self.totalEstimatedCacheSize)
                 self.scanStatusText = "扫描完成：共 \(self.apps.count) 个应用，发现约 \(totalCacheStr) 可分析缓存"
             }

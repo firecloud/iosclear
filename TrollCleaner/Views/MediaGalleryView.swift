@@ -573,23 +573,33 @@ struct MediaThumbnailCell: View {
                         .allowsHitTesting(false)
                 }
 
-                // 右上角扩大点击热区的勾选圆点，瞬间响应
+                // 右上角扩大点击热区的勾选圆点（白名单项显示金色盾牌锁）
                 VStack {
                     HStack {
                         Spacer()
-                        Button(action: onTapCheck) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 21))
-                                .foregroundColor(isSelected ? .accentColor : .white.opacity(0.92))
-                                .background(
-                                    Circle()
-                                        .fill(isSelected ? Color.white : Color.black.opacity(0.38))
-                                        .padding(2)
-                                )
-                                .padding(8)
-                                .contentShape(Rectangle())
+                        if WhitelistStore.shared.isProtected(item.path) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 18))
+                                .foregroundColor(.yellow)
+                                .padding(6)
+                                .background(Color.black.opacity(0.45))
+                                .clipShape(Circle())
+                                .padding(4)
+                        } else {
+                            Button(action: onTapCheck) {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 21))
+                                    .foregroundColor(isSelected ? .accentColor : .white.opacity(0.92))
+                                    .background(
+                                        Circle()
+                                            .fill(isSelected ? Color.white : Color.black.opacity(0.38))
+                                            .padding(2)
+                                    )
+                                    .padding(8)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                     Spacer()
                 }

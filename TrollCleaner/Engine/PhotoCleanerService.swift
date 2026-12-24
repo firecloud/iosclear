@@ -157,10 +157,11 @@ final class PhotoCleanerService {
                 }
             }
 
-            // 3. 计算所有图片的 64-bit dHash 进行重复/相似检测，同时完成「无意义表情包」视觉识别
+            // 3. 计算所有图片的 64-bit dHash 进行重复/相似检测，同时完成「无意义表情包」与「模糊/全黑废片」视觉识别
             var hashedPhotos: [PhotoDuplicateDetector.HashedPhoto] = []
             hashedPhotos.reserveCapacity(photoItems.count)
             var detectedMemes: [PhotoAssetItem] = []
+            var detectedBadQuality: [PhotoAssetItem] = []
 
             let hashRequestOptions = PHImageRequestOptions()
             hashRequestOptions.isSynchronous = true
@@ -196,6 +197,18 @@ final class PhotoCleanerService {
                         detectedMemes.append(memeItem)
                     }
 
+                    // 模糊/全黑/过曝废片检测（复用同一张 48x48 缩略图，零额外 I/O 成本）
+                    let qualityEval = PhotoQualityAnalyzer.evaluate(
+                        asset: item.asset,
+                        thumbnail: thumbImg,
+                        isMeme: memeEval.isMeme
+                    )
+                    if qualityEval.isBadQuality {
+                        var badItem = item
+                        badItem.qualityIssueReason = qualityEval.reason
+                        detectedBadQuality.append(badItem)
+                    }
+
                     if let img = thumbImg, let hash = PhotoDuplicateDetector.computeDHash(for: img) {
                         let ratio = item.pixelHeight > 0 ? Double(item.pixelWidth) / Double(item.pixelHeight) : 1.0
                         hashedPhotos.append(PhotoDuplicateDetector.HashedPhoto(
@@ -209,9 +222,9 @@ final class PhotoCleanerService {
                 if idx % 80 == 0 || idx == photoItems.count - 1 {
                     let p = 0.35 + 0.45 * (Double(idx + 1) / Double(max(1, photoItems.count)))
                     onProgress(PhotoScanProgress(
-                        stageText: "正在查重图片并识别无意义表情包...",
+                        stageText: "正在查重图片、识别表情包与模糊废片...",
                         progress: p,
-                        detailText: "已分析 \(idx + 1)/\(photoItems.count) 张 · 发现疑似表情包 \(detectedMemes.count) 张"
+                        detailText: "已分析 \(idx + 1)/\(photoItems.count) 张 · 表情包 \(detectedMemes.count) · 废片 \(detectedBadQuality.count)"
                     ))
                 }
             }
@@ -266,6 +279,7 @@ final class PhotoCleanerService {
 
             let categories: [PhotoCategorySummary] = [
                 makeSummary(.memes, detectedMemes),
+                makeSummary(.badQuality, detectedBadQuality),
                 makeSummary(.largeVideos, largeVideos),
                 makeSummary(.allVideos, videoItems),
                 makeSummary(.screenshots, screenshots),
@@ -292,15 +306,16 @@ final class PhotoCleanerService {
         }.value
     }
 
-    /// 安全删除指定的相册照片/视频（调用 iOS 官方接口移入「最近删除」，30 天内可找回）
+    /// 安全删除指定的相册照片/视频（调用 iOS 官方接口移入「最近删除」，自动跳过保护白名单项目）
     func deleteAssets(_ items: [PhotoAssetItem]) async throws -> (deletedIds: Set<String>, freedBytes: Int64) {
-        guard !items.isEmpty else { return ([], 0) }
-        let phAssets = items.map { $0.asset }
+        let allowed = items.filter { !WhitelistStore.shared.isProtected($0.id) }
+        guard !allowed.isEmpty else { return ([], 0) }
+        let phAssets = allowed.map { $0.asset }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.deleteAssets(phAssets as NSFastEnumeration)
         }
-        let ids = Set(items.map { $0.id })
-        let freed = items.reduce(Int64(0)) { $0 + $1.fileSize }
+        let ids = Set(allowed.map { $0.id })
+        let freed = allowed.reduce(Int64(0)) { $0 + $1.fileSize }
         return (ids, freed)
     }
 

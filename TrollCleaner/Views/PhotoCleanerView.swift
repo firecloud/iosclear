@@ -216,8 +216,9 @@ struct PhotoCleanerView: View {
 
     private func smartDedupeSection(snap: PhotoLibraryScanSnapshot) -> some View {
         let memeSummary = photoVM.categorySummary(for: .memes)
+        let badSummary = photoVM.categorySummary(for: .badQuality)
         return VStack(alignment: .leading, spacing: 10) {
-            Label("智能重复与表情包专清", systemImage: "wand.and.stars")
+            Label("智能重复、表情包与废片专清", systemImage: "wand.and.stars")
                 .font(.headline)
 
             // 1. 重复与相似图片
@@ -261,6 +262,21 @@ struct PhotoCleanerView: View {
                         : "智能检出 \(memeSummary?.items.count ?? 0) 张（GIF/熊猫头/梗图/贴纸）",
                     sizeText: ByteFormatHelper.string(from: memeSummary?.totalSize ?? 0),
                     badgeText: "视觉智能识别"
+                )
+            }
+            .buttonStyle(.plain)
+
+            // 4. 模糊 / 口袋全黑 / 过曝废片识别
+            NavigationLink(destination: PhotoCategoryDetailView(categoryType: .badQuality, viewModel: photoVM)) {
+                highlightCard(
+                    icon: "eye.slash.fill",
+                    color: .purple,
+                    title: "模糊、手抖与全黑废片",
+                    subtitle: (badSummary?.items.isEmpty ?? true)
+                        ? "未发现明显糊片或口袋全黑误拍"
+                        : "智能检出 \(badSummary?.items.count ?? 0) 张低质量废片",
+                    sizeText: ByteFormatHelper.string(from: badSummary?.totalSize ?? 0),
+                    badgeText: "清晰度评估"
                 )
             }
             .buttonStyle(.plain)
@@ -325,7 +341,7 @@ struct PhotoCleanerView: View {
     // MARK: - 相册分类清理列表
 
     private func categoryListSection(snap: PhotoLibraryScanSnapshot) -> some View {
-        let regularCategories = snap.categories.filter { $0.type != .memes }
+        let regularCategories = snap.categories.filter { $0.type != .memes && $0.type != .badQuality }
         return VStack(alignment: .leading, spacing: 10) {
             Label("相册分类清理", systemImage: "folder.fill")
                 .font(.headline)

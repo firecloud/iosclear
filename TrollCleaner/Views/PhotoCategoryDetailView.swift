@@ -21,6 +21,7 @@ struct PhotoCategoryDetailView: View {
     let categoryType: PhotoCategoryType
 
     @ObservedObject var viewModel: PhotoCleanerViewModel
+    @ObservedObject private var whitelist = WhitelistStore.shared
 
     @State private var sortMode: PhotoGridSortMode = .sizeDesc
     @State private var selectedIds: Set<String> = []
@@ -30,6 +31,9 @@ struct PhotoCategoryDetailView: View {
     @State private var previewItem: PhotoAssetItem?
     @State private var displayLimit: Int = 240
     @State private var isDeleting: Bool = false
+    @State private var isConvertingLive: Bool = false
+    @State private var convertProgressText: String = ""
+    @State private var showConvertLiveConfirm: Bool = false
     @State private var resultAlertMessage: String?
 
     private let columns = [
@@ -123,6 +127,14 @@ struct PhotoCategoryDetailView: View {
                 performDelete(items: [deleted])
             }
         }
+        .alert("确认将选中的 \(selectedIds.count) 张实况照片转为静态高清图？", isPresented: $showConvertLiveConfirm) {
+            Button("立即转换（保留原图省一半空间）") {
+                performConvertLivePhotos()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将提取原始高清静态画面并保留原拍摄日期与 GPS 定位，原实况照片安全移入「最近删除」，预计可省 50%~65% 空间。")
+        }
         .alert("相册清理结果", isPresented: Binding(
             get: { resultAlertMessage != nil },
             set: { if !$0 { resultAlertMessage = nil } }
@@ -160,6 +172,39 @@ struct PhotoCategoryDetailView: View {
                     .font(.caption.weight(.semibold))
                 }
             }
+
+            // 实况照片专属工具条：一键批量转静态高清照片（保留原图省一半空间）
+            if categoryType == .livePhotos && !cachedItems.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "livephoto.slash")
+                        .foregroundColor(.orange)
+                    if isConvertingLive {
+                        ProgressView().scaleEffect(0.8)
+                        Text(convertProgressText)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        Text("勾选实况照片可一键转为高清静态图，不丢回忆直省一半空间")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(action: {
+                        if selectedIds.isEmpty { toggleSelectAll() }
+                        if !selectedIds.isEmpty { showConvertLiveConfirm = true }
+                    }) {
+                        Text(selectedIds.isEmpty ? "全选并转静图" : "转静图(\(selectedIds.count))")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.orange)
+                            .foregroundColor(.white)
+                            .cornerRadius(8)
+                    }
+                    .disabled(isConvertingLive)
+                }
+                .padding(.top, 4)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -167,14 +212,15 @@ struct PhotoCategoryDetailView: View {
     }
 
     private func photoGridCell(_ item: PhotoAssetItem) -> some View {
-        let isSelected = selectedIds.contains(item.id)
+        let isProtected = whitelist.isProtected(item.id)
+        let isSelected = !isProtected && selectedIds.contains(item.id)
         return GeometryReader { geo in
             ZStack(alignment: .bottomLeading) {
                 PhotoAssetThumbnailView(item: item, pixelSize: 260)
                     .frame(width: geo.size.width, height: geo.size.width)
                     .clipped()
 
-                // 底部渐变信息条（体积 + 视频时长 / 表情包标签）
+                // 底部渐变信息条（体积 + 视频时长 / 表情包标签 / 废片标签）
                 LinearGradient(
                     colors: [Color.clear, Color.black.opacity(0.72)],
                     startPoint: .top,
@@ -187,6 +233,11 @@ struct PhotoCategoryDetailView: View {
                         Text(reason)
                             .font(.system(size: 8.5, weight: .semibold))
                             .foregroundColor(.yellow)
+                            .lineLimit(1)
+                    } else if let bad = item.qualityIssueReason, categoryType == .badQuality {
+                        Text(bad)
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundColor(.orange)
                             .lineLimit(1)
                     }
                     HStack(spacing: 4) {
@@ -214,21 +265,31 @@ struct PhotoCategoryDetailView: View {
                         )
                 }
 
-                // 右上角勾选圆点
+                // 右上角勾选圆点或白名单金色盾牌锁
                 VStack {
                     HStack {
                         Spacer()
-                        Button(action: { toggleSelect(item) }) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 21))
-                                .foregroundColor(isSelected ? .accentColor : .white.opacity(0.92))
-                                .background(
-                                    Circle()
-                                        .fill(isSelected ? Color.white : Color.black.opacity(0.35))
-                                        .padding(2)
-                                )
+                        if isProtected {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 18))
+                                .foregroundColor(.yellow)
+                                .padding(6)
+                                .background(Color.black.opacity(0.45))
+                                .clipShape(Circle())
+                                .padding(4)
+                        } else {
+                            Button(action: { toggleSelect(item) }) {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 21))
+                                    .foregroundColor(isSelected ? .accentColor : .white.opacity(0.92))
+                                    .background(
+                                        Circle()
+                                            .fill(isSelected ? Color.white : Color.black.opacity(0.35))
+                                            .padding(2)
+                                    )
+                            }
+                            .padding(5)
                         }
-                        .padding(5)
                     }
                     Spacer()
                 }
@@ -292,10 +353,12 @@ struct PhotoCategoryDetailView: View {
     }
 
     private var isAllSelected: Bool {
-        !cachedItems.isEmpty && selectedIds.count == cachedItems.count
+        let deletables = cachedItems.filter { !whitelist.isProtected($0.id) }
+        return !deletables.isEmpty && selectedIds.count >= deletables.count
     }
 
     private func toggleSelect(_ item: PhotoAssetItem) {
+        guard !whitelist.isProtected(item.id) else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if selectedIds.contains(item.id) {
             selectedIds.remove(item.id)
@@ -312,8 +375,39 @@ struct PhotoCategoryDetailView: View {
             selectedIds.removeAll()
             selectedBytes = 0
         } else {
-            selectedIds = Set(cachedItems.map { $0.id })
-            selectedBytes = cachedTotalBytes
+            let allowed = cachedItems.filter { !whitelist.isProtected($0.id) }
+            selectedIds = Set(allowed.map { $0.id })
+            selectedBytes = allowed.reduce(0) { $0 + $1.fileSize }
+        }
+    }
+
+    private func performConvertLivePhotos() {
+        let targets = cachedItems.filter { selectedIds.contains($0.id) && $0.isLivePhoto }
+        guard !targets.isEmpty else { return }
+        isConvertingLive = true
+        convertProgressText = "正在转换 (0/\(targets.count))..."
+
+        Task {
+            let report = await LivePhotoConverterService.shared.convertToStillPhotos(targets) { done, total in
+                Task { @MainActor in
+                    self.convertProgressText = "正在转静态高清图 (\(done)/\(total))..."
+                }
+            }
+            await MainActor.run {
+                self.isConvertingLive = false
+                self.selectedIds.removeAll()
+                self.selectedBytes = 0
+                if report.convertedCount > 0 {
+                    StorageLedgerStore.shared.recordClean(
+                        moduleTitle: "实况照片转静态高清图",
+                        deletedCount: report.convertedCount,
+                        freedBytes: report.estimatedSavedBytes
+                    )
+                    viewModel.totalFreedBytesInSession += report.estimatedSavedBytes
+                    viewModel.startScan()
+                }
+                resultAlertMessage = "成功将 \(report.convertedCount) 张实况照片转为静态高清照片（保留拍摄时间与定位），原实况已移入「最近删除」，预计净省 \(ByteFormatHelper.string(from: report.estimatedSavedBytes))！"
+            }
         }
     }
 

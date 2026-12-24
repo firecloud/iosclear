@@ -11,6 +11,7 @@ import SwiftUI
 struct DashboardView: View {
     @EnvironmentObject private var viewModel: CleanerViewModel
     @EnvironmentObject private var photoViewModel: PhotoCleanerViewModel
+    @ObservedObject private var ledger = StorageLedgerStore.shared
     let onJumpToAllApps: () -> Void
     let onJumpToPhotoCleaner: () -> Void
 
@@ -24,9 +25,14 @@ struct DashboardView: View {
                     // 2. 存储空间环形仪表盘卡片
                     storageOverviewCard
 
-                    // 2.5 快捷工具卡（相册重复与表情包 + 全机大文件雷达与巨魔系统专清）
-                    photoQuickEntryCard
-                    bigFileRadarEntryCard
+                    // 2.2 空间暴涨预警横幅（检测到较上次快照暴涨 >=30MB 的应用）
+                    if let topAlert = ledger.growthAlerts.first {
+                        growthWarningBanner(topAlert)
+                    }
+
+                    // 2.5 一键全机安全瘦身 + 4 大旗舰工具快捷矩阵
+                    oneTapSafeCleanCard
+                    toolboxGridSection
 
                     // 3. 社交与重点应用专清区（QQ / 微信 / 抖音 / B站等）
                     if !viewModel.prioritySocialApps.isEmpty {
@@ -175,40 +181,70 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - 相册智能清理快捷入口卡
+    // MARK: - 空间暴涨预警条
 
-    private var photoQuickEntryCard: some View {
-        Button(action: onJumpToPhotoCleaner) {
+    private func growthWarningBanner(_ alert: AppGrowthAlert) -> some View {
+        NavigationLink(destination: StorageLedgerView()) {
+            HStack(spacing: 10) {
+                Image(systemName: "chart.line.uptrend.xyaxis")
+                    .font(.title3)
+                    .foregroundColor(.red)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("空间暴涨预警：\(alert.appName) 暴涨 +\(ByteFormatHelper.string(from: alert.growthBytes))")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text("共检测到 \(ledger.growthAlerts.count) 个应用近期大幅增长，点击查看暴涨榜与清理账本")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            .padding(12)
+            .background(Color.red.opacity(0.1))
+            .cornerRadius(14)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 首页一键全机安全瘦身大卡片
+
+    private var oneTapSafeCleanCard: some View {
+        NavigationLink(destination: OneTapSafeCleanView()) {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [Color.purple, Color.pink],
+                                colors: [Color.green, Color.mint],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
-                        .frame(width: 46, height: 46)
-                    Image(systemName: "photo.on.rectangle.angled")
-                        .font(.title3)
+                        .frame(width: 48, height: 48)
+                    Image(systemName: "sparkles")
+                        .font(.title2)
                         .foregroundColor(.white)
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text("相册智能清理 & 重复去重")
+                        Text("一键全机安全瘦身")
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(.primary)
-                        Text("NEW")
-                            .font(.system(size: 9, weight: .bold))
+                        Text("不碰聊天记录")
+                            .font(.system(size: 9.5, weight: .bold))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
-                            .background(Color.pink.opacity(0.16))
-                            .foregroundColor(.pink)
+                            .background(Color.green.opacity(0.16))
+                            .foregroundColor(.green)
                             .cornerRadius(4)
                     }
-                    Text("查找重复图片/视频、识别无意义表情包、清理截图与超大视频")
+                    Text("一次性清空全机 Caches / 小程序离线包 / 开屏广告 / 崩溃日志")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
@@ -220,63 +256,86 @@ struct DashboardView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundColor(Color(.tertiaryLabel))
             }
-            .padding(12)
+            .padding(13)
             .background(Color(.secondarySystemGroupedBackground))
             .cornerRadius(14)
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - 全机大文件雷达与巨魔系统专清入口卡
+    // MARK: - 2x2 旗舰工具箱网格（相册专清 / 大文件雷达 / 孤儿残留 / 清理账本）
 
-    private var bigFileRadarEntryCard: some View {
-        NavigationLink(destination: BigFileAndSystemRadarView()) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.orange, Color.red],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 46, height: 46)
-                    Image(systemName: "flame.fill")
-                        .font(.title3)
-                        .foregroundColor(.white)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("全机大文件雷达 & 系统专清")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundColor(.primary)
-                        Text("巨魔专享")
-                            .font(.system(size: 9, weight: .bold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.orange.opacity(0.16))
-                            .foregroundColor(.orange)
-                            .cornerRadius(4)
-                    }
-                    Text("揪出 ≥20MB 巨型视频、OTA 固件升级缓存、崩溃日志与残留 .ipa")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(Color(.tertiaryLabel))
+    private var toolboxGridSection: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            Button(action: onJumpToPhotoCleaner) {
+                toolGridTile(
+                    icon: "photo.on.rectangle.angled",
+                    colors: [.purple, .pink],
+                    title: "相册智能清理",
+                    subtitle: "去重/表情包/废片/压缩"
+                )
             }
-            .padding(12)
-            .background(Color(.secondarySystemGroupedBackground))
-            .cornerRadius(14)
+            .buttonStyle(.plain)
+
+            NavigationLink(destination: BigFileAndSystemRadarView()) {
+                toolGridTile(
+                    icon: "flame.fill",
+                    colors: [.orange, .red],
+                    title: "大文件与系统",
+                    subtitle: "≥20MB/OTA/残留IPA"
+                )
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink(destination: OrphanResidueView()) {
+                toolGridTile(
+                    icon: "folder.badge.minus",
+                    colors: [.indigo, .purple],
+                    title: "幽灵孤儿残留",
+                    subtitle: "已卸载App无主残骸"
+                )
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink(destination: StorageLedgerView()) {
+                toolGridTile(
+                    icon: "chart.bar.doc.horizontal.fill",
+                    colors: [.blue, .teal],
+                    title: "账本与暴涨榜",
+                    subtitle: ledger.totalHistoricalFreedBytes > 0
+                        ? "累计省 \(ByteFormatHelper.string(from: ledger.totalHistoricalFreedBytes))"
+                        : "追踪每次清理成果"
+                )
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
+    }
+
+    private func toolGridTile(icon: String, colors: [Color], title: String, subtitle: String) -> some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 38, height: 38)
+                Image(systemName: icon)
+                    .font(.callout.weight(.semibold))
+                    .foregroundColor(.white)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(11)
+        .background(Color(.secondarySystemGroupedBackground))
+        .cornerRadius(13)
     }
 
     // MARK: - 社交专清入口区

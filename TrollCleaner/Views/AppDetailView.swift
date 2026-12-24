@@ -103,6 +103,11 @@ final class AppDetailController: ObservableObject {
 
                 // 先同步更新全局 ViewModel，再立即写回本控制器并递增 revision 触发全部子页面瞬间移除已删项
                 viewModel.recordCleanedFiles(for: app.bundleIdentifier, report: report)
+                StorageLedgerStore.shared.recordClean(
+                    moduleTitle: app.displayName,
+                    deletedCount: report.deletedCount,
+                    freedBytes: report.freedBytes
+                )
                 if let updated = viewModel.deepScanCache[app.bundleIdentifier] {
                     self.scanResult = updated
                 } else if let current = self.scanResult {
@@ -437,6 +442,62 @@ private struct CategoryListTabView: View {
                 .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             }
 
+            // QQ / TIM / 微信专属：多账号空间分布与历史死号专清区
+            let accounts = MultiAccountAnalyzer.analyzeAccounts(for: result)
+            if !accounts.isEmpty {
+                Section(header: Text("多账号空间分布（\(accounts.count) 个账号 · 勾选可一键清理旧号缓存与媒体）")) {
+                    ForEach(accounts) { account in
+                        HStack(spacing: 12) {
+                            Button(action: { toggleAccountSelection(account) }) {
+                                Image(systemName: accountCheckIcon(account))
+                                    .font(.title3)
+                                    .foregroundColor(account.cleanableItems.isEmpty ? .gray : .accentColor)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(account.cleanableItems.isEmpty)
+
+                            Image(systemName: account.isLikelyInactive ? "person.crop.circle.badge.clock" : "person.crop.circle.fill")
+                                .font(.title3)
+                                .foregroundColor(account.isLikelyInactive ? .orange : .blue)
+                                .frame(width: 28)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(account.displayTitle)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    if account.isLikelyInactive {
+                                        Text("闲置旧号")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color.orange.opacity(0.16))
+                                            .foregroundColor(.orange)
+                                            .cornerRadius(4)
+                                    }
+                                }
+                                Text(account.subtitle)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(ByteFormatHelper.string(from: account.cleanableSize))
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundColor(.orange)
+                                Text("总 \(ByteFormatHelper.string(from: account.totalSize))")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+
             Section(header: Text("按内容分类（点击分类可查看每个文件、直接勾选并清理）")) {
                 ForEach(result.categorizedGroups) { group in
                     NavigationLink(destination: CategoryDetailFileListView(
@@ -503,12 +564,33 @@ private struct CategoryListTabView: View {
 
     private func toggleCategorySelection(_ group: CategoryGroup) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let deletables = group.items.filter { $0.isDeletable }
+        let deletables = group.items.filter { $0.isDeletable && !WhitelistStore.shared.isProtected($0.path) }
         let allSelected = !deletables.isEmpty && deletables.allSatisfy { selection.contains($0.path) }
         if allSelected {
             selection.deselectMany(deletables)
         } else {
             selection.selectMany(deletables)
+        }
+    }
+
+    private func accountCheckIcon(_ account: AppAccountBucket) -> String {
+        guard !account.cleanableItems.isEmpty else { return "lock.fill" }
+        var count = 0
+        for item in account.cleanableItems {
+            if selection.contains(item.path) { count += 1 }
+        }
+        if count == 0 { return "circle" }
+        if count == account.cleanableItems.count { return "checkmark.circle.fill" }
+        return "minus.circle.fill"
+    }
+
+    private func toggleAccountSelection(_ account: AppAccountBucket) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let allSelected = !account.cleanableItems.isEmpty && account.cleanableItems.allSatisfy { selection.contains($0.path) }
+        if allSelected {
+            selection.deselectMany(account.cleanableItems)
+        } else {
+            selection.selectMany(account.cleanableItems)
         }
     }
 }

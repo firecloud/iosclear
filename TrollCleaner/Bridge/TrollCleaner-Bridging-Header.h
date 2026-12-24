@@ -6,3 +6,4 @@
 //
 
 #import "TSPrivateAPI.h"
+#import "TSSilkDecoder.h"

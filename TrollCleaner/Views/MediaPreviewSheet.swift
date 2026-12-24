@@ -2,10 +2,13 @@
 //  MediaPreviewSheet.swift
 //  TrollCleaner
 //
-//  全屏媒体预览器：
-//  - 图片 / GIF：支持高清加载、双指缩放、双击还原
-//  - 视频（含 QQ/微信无后缀视频）：通过零拷贝 .mp4 软链交由原生 AVPlayer 流畅播放
-//  - 底部提供：查看文件来源路径与真实类型、保存到系统相册、系统分享导出、单独删除清理
+//  全能全屏缓存预览器（v2.0.0 旗舰完全体）：
+//  - 图片 / GIF：8-bit sRGB 高清解码、双指缩放、浅灰衬底防透明黑字变黑、一键存相册
+//  - 视频：零拷贝软链 + 跨容器 0644 自动降级原生播放
+//  - 语音（QQ/微信 SILK v3 / AMR / MP3 / M4A / WAV）：内置离线解码试听播放器 + 一键转 .m4a 导出
+//  - 文档（PDF/Word/Excel/PPT/TXT）：内置原生 QuickLook 在线翻页预览
+//  - 压缩包（ZIP/IPA/TIPA）：零解压直接列出内部文件与体积清单
+//  - 保护白名单：底部一键加入/移出防误删保险箱
 //
 
 import SwiftUI
@@ -16,11 +19,18 @@ struct MediaPreviewSheet: View {
     let onDelete: (CacheFileItem) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var whitelist = WhitelistStore.shared
+    @StateObject private var voicePlayer = VoiceAudioPlayerController()
 
     @State private var fullImage: UIImage?
     @State private var isLoadingMedia: Bool = true
     @State private var player: AVPlayer?
     @State private var videoErrorText: String?
+
+    @State private var zipEntries: [ZipEntryInfo] = []
+    @State private var isLoadingZip: Bool = false
+    @State private var quickLookURL: URL?
+    @State private var showQuickLook: Bool = false
 
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
@@ -39,23 +49,35 @@ struct MediaPreviewSheet: View {
         return f
     }()
 
+    private var isWhitelisted: Bool {
+        whitelist.isProtected(item.path)
+    }
+
+    private var isZipLike: Bool {
+        let ext = (item.detectedExtension ?? (item.fileName as NSString).pathExtension).lowercased()
+        return item.mediaKind == .archive || ["zip", "ipa", "tipa", "docx", "xlsx", "pptx"].contains(ext)
+    }
+
+    private var supportsQuickLook: Bool {
+        let ext = (item.detectedExtension ?? (item.fileName as NSString).pathExtension).lowercased()
+        let qlExts: Set<String> = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "csv", "md", "pages", "numbers", "key", "html"]
+        return item.mediaKind == .document || qlExts.contains(ext)
+    }
+
     var body: some View {
         NavigationView {
             ZStack {
                 Color.black.ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    // 主预览区
                     previewContent
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    // 展开的文件详情面板
                     if showInfoPanel {
                         infoDrawer
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
-                    // 底部快捷操作栏
                     bottomActionBar
                 }
             }
@@ -64,7 +86,7 @@ struct MediaPreviewSheet: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("关闭") {
-                        player?.pause()
+                        cleanupPlayers()
                         dismiss()
                     }
                     .foregroundColor(.white)
@@ -86,18 +108,21 @@ struct MediaPreviewSheet: View {
         .preferredColorScheme(.dark)
         .onAppear(perform: loadMedia)
         .onDisappear {
-            player?.pause()
-            player = nil
-            MediaPreviewService.shared.clearPlaybackTempFiles()
+            cleanupPlayers()
         }
         .sheet(isPresented: $showShareSheet) {
             if let url = shareURL {
                 ShareSheet(activityItems: [url])
             }
         }
+        .sheet(isPresented: $showQuickLook) {
+            if let qlURL = quickLookURL {
+                QuickLookPreviewSheet(fileURL: qlURL)
+            }
+        }
         .alert("确认删除此缓存文件？", isPresented: $showDeleteConfirm) {
             Button("永久删除 (\(item.formattedSize))", role: .destructive) {
-                player?.pause()
+                cleanupPlayers()
                 onDelete(item)
                 dismiss()
             }
@@ -122,9 +147,7 @@ struct MediaPreviewSheet: View {
         if item.mediaKind == .video {
             if let player = player {
                 VideoPlayer(player: player)
-                    .onAppear {
-                        player.play()
-                    }
+                    .onAppear { player.play() }
             } else if let err = videoErrorText {
                 VStack(spacing: 12) {
                     Image(systemName: "video.slash")
@@ -159,9 +182,7 @@ struct MediaPreviewSheet: View {
                                         let next = lastZoomScale * value
                                         zoomScale = min(max(next, 1.0), 5.0)
                                     }
-                                    .onEnded { _ in
-                                        lastZoomScale = zoomScale
-                                    }
+                                    .onEnded { _ in lastZoomScale = zoomScale }
                             )
                             .onTapGesture(count: 2) {
                                 withAnimation(.spring()) {
@@ -190,12 +211,123 @@ struct MediaPreviewSheet: View {
                         .foregroundColor(.secondary)
                 }
             }
+        } else if item.mediaKind == .audio {
+            // QQ / 微信语音（含 SILK v3 离线解码）试听播放器
+            voicePlayerCard
         } else {
-            // 非图像/视频文件的通用详情预览卡片
+            // 文档在线 QuickLook 预览 + ZIP 压缩包目录透视
+            documentAndArchivePreview
+        }
+    }
+
+    // MARK: - 语音试听与转 M4A 卡片
+
+    private var voicePlayerCard: some View {
+        VStack(spacing: 20) {
+            ZStack {
+                Circle()
+                    .fill(Color.orange.opacity(0.2))
+                    .frame(width: 96, height: 96)
+                Image(systemName: voicePlayer.isPlaying ? "waveform" : "mic.fill")
+                    .font(.system(size: 40))
+                    .foregroundColor(.orange)
+            }
+
+            VStack(spacing: 6) {
+                Text(item.fileName)
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+
+                Text(voicePlayer.formatBadge.isEmpty ? item.hintLabel : voicePlayer.formatBadge)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.orange.opacity(0.22))
+                    .foregroundColor(.orange)
+                    .cornerRadius(8)
+            }
+
+            if voicePlayer.isLoading {
+                ProgressView("正在离线解码语音（支持腾讯 SILK v3 / AMR）...")
+                    .tint(.white)
+                    .foregroundColor(.white)
+            } else if let err = voicePlayer.errorMessage {
+                Text(err)
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+            } else {
+                VStack(spacing: 12) {
+                    Slider(
+                        value: Binding(
+                            get: { voicePlayer.currentTime },
+                            set: { voicePlayer.seek(to: $0) }
+                        ),
+                        in: 0...max(0.1, voicePlayer.duration)
+                    )
+                    .tint(.orange)
+                    .padding(.horizontal, 28)
+
+                    HStack {
+                        Text(MediaPreviewService.formatDuration(voicePlayer.currentTime).isEmpty ? "00:00" : MediaPreviewService.formatDuration(voicePlayer.currentTime))
+                        Spacer()
+                        Text(MediaPreviewService.formatDuration(voicePlayer.duration).isEmpty ? "00:00" : MediaPreviewService.formatDuration(voicePlayer.duration))
+                    }
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(.gray)
+                    .padding(.horizontal, 30)
+
+                    HStack(spacing: 24) {
+                        Button(action: { voicePlayer.togglePlayPause() }) {
+                            HStack(spacing: 8) {
+                                Image(systemName: voicePlayer.isPlaying ? "pause.fill" : "play.fill")
+                                Text(voicePlayer.isPlaying ? "暂停试听" : "播放语音")
+                                    .fontWeight(.semibold)
+                            }
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 12)
+                            .background(Color.orange)
+                            .foregroundColor(.white)
+                            .cornerRadius(24)
+                        }
+
+                        Button(action: exportVoiceM4A) {
+                            HStack(spacing: 6) {
+                                if voicePlayer.isExportingM4A {
+                                    ProgressView().tint(.white).scaleEffect(0.8)
+                                } else {
+                                    Image(systemName: "arrow.down.doc.fill")
+                                }
+                                Text("转 M4A 导出")
+                                    .fontWeight(.semibold)
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .background(Color.white.opacity(0.16))
+                            .foregroundColor(.white)
+                            .cornerRadius(24)
+                        }
+                        .disabled(voicePlayer.isExportingM4A)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 24)
+    }
+
+    // MARK: - 文档 QuickLook 与 ZIP 压缩包内容透视
+
+    private var documentAndArchivePreview: some View {
+        ScrollView {
             VStack(spacing: 16) {
                 Image(systemName: item.mediaKind.systemIcon)
-                    .font(.system(size: 54))
+                    .font(.system(size: 52))
                     .foregroundColor(item.mediaKind.badgeColor)
+                    .padding(.top, 28)
 
                 Text(item.fileName)
                     .font(.headline)
@@ -207,11 +339,70 @@ struct MediaPreviewSheet: View {
                     .font(.subheadline)
                     .foregroundColor(.gray)
 
+                // 原生 QuickLook 文档在线预览按钮
+                if supportsQuickLook {
+                    Button(action: openQuickLook) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                            Text("原生在线翻看文档内容 (QuickLook)")
+                                .fontWeight(.semibold)
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 12)
+                        .background(Color.teal)
+                        .foregroundColor(.white)
+                        .cornerRadius(12)
+                    }
+                }
+
+                // 压缩包内部文件清单（无需解压直接查看里面有什么！）
+                if isZipLike {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label("压缩包内部文件清单 (\(zipEntries.count))", systemImage: "archivebox.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.white)
+                            Spacer()
+                            if isLoadingZip { ProgressView().scaleEffect(0.8).tint(.white) }
+                        }
+
+                        if zipEntries.isEmpty && !isLoadingZip {
+                            Text("未能读取内部目录（可能是加密压缩包或非标准 ZIP 格式）")
+                                .font(.caption)
+                                .foregroundColor(.gray)
+                        } else {
+                            ForEach(zipEntries.prefix(80)) { entry in
+                                HStack {
+                                    Text(entry.fileName)
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.9))
+                                        .lineLimit(2)
+                                    Spacer(minLength: 8)
+                                    Text(ByteFormatHelper.string(from: Int64(entry.uncompressedSize)))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundColor(.orange)
+                                }
+                                Divider().background(Color.white.opacity(0.12))
+                            }
+                            if zipEntries.count > 80 {
+                                Text("…其余 \(zipEntries.count - 80) 项已省略")
+                                    .font(.caption2)
+                                    .foregroundColor(.gray)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(Color.white.opacity(0.08))
+                    .cornerRadius(12)
+                    .padding(.horizontal, 16)
+                }
+
                 Text(item.relativePath)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
+                    .padding(.bottom, 20)
             }
         }
     }
@@ -225,7 +416,7 @@ struct MediaPreviewSheet: View {
             infoLine(title: "修改时间", value: Self.dateFormatter.string(from: item.modificationDate))
             infoLine(title: "所属容器", value: item.containerLabel)
             infoLine(title: "相对路径", value: item.relativePath)
-            infoLine(title: "安全等级", value: item.safetyLevel.title)
+            infoLine(title: "保护状态", value: isWhitelisted ? "已加入防误删白名单" : item.safetyLevel.title)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -249,18 +440,13 @@ struct MediaPreviewSheet: View {
     // MARK: - 底部工具栏
 
     private var bottomActionBar: some View {
-        HStack(spacing: 16) {
-            // 保存到系统相册（仅图片/动图/视频）
+        HStack(spacing: 10) {
             if item.mediaKind.isVisualMedia {
                 Button(action: saveToAlbum) {
                     VStack(spacing: 4) {
-                        if isSavingPhoto {
-                            ProgressView().scaleEffect(0.8).tint(.white)
-                        } else {
-                            Image(systemName: "square.and.arrow.down")
-                        }
-                        Text("存到相册")
-                            .font(.caption2)
+                        if isSavingPhoto { ProgressView().scaleEffect(0.8).tint(.white) }
+                        else { Image(systemName: "square.and.arrow.down") }
+                        Text("存相册").font(.caption2)
                     }
                     .frame(maxWidth: .infinity)
                     .foregroundColor(.white)
@@ -268,24 +454,36 @@ struct MediaPreviewSheet: View {
                 .disabled(isSavingPhoto)
             }
 
-            // 导出/分享
+            // 保护白名单切换按钮
+            Button(action: {
+                whitelist.toggleProtection(for: item)
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }) {
+                VStack(spacing: 4) {
+                    Image(systemName: isWhitelisted ? "lock.shield.fill" : "shield")
+                    Text(isWhitelisted ? "已加白名单" : "加白名单")
+                        .font(.caption2)
+                }
+                .frame(maxWidth: .infinity)
+                .foregroundColor(isWhitelisted ? .yellow : .white)
+            }
+
             Button(action: prepareShare) {
                 VStack(spacing: 4) {
                     Image(systemName: "square.and.arrow.up")
-                    Text("分享导出")
-                        .font(.caption2)
+                    Text("分享导出").font(.caption2)
                 }
                 .frame(maxWidth: .infinity)
                 .foregroundColor(.white)
             }
 
-            // 单独清理删除
-            if item.isDeletable {
+            if item.isDeletable && !isWhitelisted {
                 Button(action: { showDeleteConfirm = true }) {
                     VStack(spacing: 4) {
                         Image(systemName: "trash.fill")
                         Text("删除 (\(item.formattedSize))")
                             .font(.caption2)
+                            .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
                     .foregroundColor(.red)
@@ -293,11 +491,19 @@ struct MediaPreviewSheet: View {
             }
         }
         .padding(.vertical, 12)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .background(Color.black.opacity(0.88))
     }
 
-    // MARK: - 加载与操作逻辑
+    // MARK: - 加载与操作
+
+    private func cleanupPlayers() {
+        player?.pause()
+        player = nil
+        voicePlayer.stop()
+        MediaPreviewService.shared.clearPlaybackTempFiles()
+        QuickLookTempPreparer.cleanup()
+    }
 
     private func loadMedia() {
         if item.mediaKind == .video {
@@ -323,8 +529,45 @@ struct MediaPreviewSheet: View {
                     self.isLoadingMedia = false
                 }
             }
+        } else if item.mediaKind == .audio {
+            isLoadingMedia = false
+            voicePlayer.load(item: item)
         } else {
             isLoadingMedia = false
+            if isZipLike {
+                isLoadingZip = true
+                let path = item.path
+                Task {
+                    let entries = await Task.detached(priority: .userInitiated) {
+                        ZipContentsInspector.inspectEntries(atPath: path)
+                    }.value
+                    await MainActor.run {
+                        self.zipEntries = entries
+                        self.isLoadingZip = false
+                    }
+                }
+            }
+        }
+    }
+
+    private func openQuickLook() {
+        if let url = QuickLookTempPreparer.preparePreviewableURL(for: item) {
+            quickLookURL = url
+            showQuickLook = true
+        } else {
+            alertTitle = "预览失败"
+            alertMessage = "无法准备临时文档副本，可尝试点击底部「分享导出」使用其他应用打开。"
+        }
+    }
+
+    private func exportVoiceM4A() {
+        Task {
+            if let url = await voicePlayer.exportAsM4A() {
+                await MainActor.run {
+                    shareURL = url
+                    showShareSheet = true
+                }
+            }
         }
     }
 

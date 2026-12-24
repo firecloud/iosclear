@@ -48,6 +48,22 @@ jobs:
           "$HOME/.local/bin/xcodegen" --version
           "$HOME/.local/bin/ldid" -? 2>&1 | head -n 3 || true
 
+      - name: Build SILK v3 static decoder library (arm64 iphoneos)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/kn007/silk-v3-decoder.git /tmp/silk-v3-decoder
+          mkdir -p ThirdParty/SilkDecoder/include ThirdParty/SilkDecoder/lib /tmp/silk_obj
+          cp /tmp/silk-v3-decoder/silk/interface/*.h ThirdParty/SilkDecoder/include/
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          for f in /tmp/silk-v3-decoder/silk/src/*.c; do
+            obj="/tmp/silk_obj/$(basename "$f" .c).o"
+            xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -isysroot "$SDK_PATH" \
+              -O2 -Wno-everything -I/tmp/silk-v3-decoder/silk/interface -I/tmp/silk-v3-decoder/silk/src \
+              -c "$f" -o "$obj"
+          done
+          ar rcs ThirdParty/SilkDecoder/lib/libSKP_SILK_SDK.a /tmp/silk_obj/*.o
+          ls -lh ThirdParty/SilkDecoder/lib/libSKP_SILK_SDK.a
+
       - name: Generate Xcode project
         run: |
           xcodegen generate
@@ -105,8 +121,8 @@ jobs:
           mkdir -p dist Payload
           cp -R "$APP_PATH" Payload/
 
-          zip -qr "dist/TrollCleaner-v1.3.0-iOS15-TrollStore.tipa" Payload
-          cp "dist/TrollCleaner-v1.3.0-iOS15-TrollStore.tipa" "dist/TrollCleaner-v1.3.0-iOS15-TrollStore.ipa"
+          zip -qr "dist/TrollCleaner-v2.0.0-iOS15-TrollStore.tipa" Payload
+          cp "dist/TrollCleaner-v2.0.0-iOS15-TrollStore.tipa" "dist/TrollCleaner-v2.0.0-iOS15-TrollStore.ipa"
 
           rm -rf Payload
           ls -lh dist/
@@ -121,15 +137,15 @@ jobs:
             dist/*.ipa
           retention-days: 30
 
-      - name: Publish GitHub Release (v1.3.0)
+      - name: Publish GitHub Release (v2.0.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.3.0"
+          TAG="v2.0.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.tipa dist/*.ipa --clobber
           else
             gh release create "$TAG" dist/*.tipa dist/*.ipa \
-              --title "TrollCleaner v1.3.0 (iOS 15+ TrollStore)" \
-              --notes "v1.3.0 真机全量 Bug 修复版：1. 修复在视频/图片选择子页勾选后回上一级点立即删除无效（改为 100% 稳定的原生 Alert 确认，且在视频选择子页底部直接内置立即清理栏，选完当场可删）；2. 修复在预览界面点删除后返回选择界面条目仍残留的问题（响应式 AppDetailController 实时移除，无需退出重进）；3. 修复相册部分图片显示全黑（改用单次高质量回调 + 原始字节 ImageIO 兜底 + 强制 8-bit sRGB 规范化防 10-bit HDR/长图黑屏 + 透明底浅灰衬底）；4. 修复 Telegram 等应用视频缓存体积虚高至 300GB+ 超出机身容量（新增 POSIX lstat 真实 APFS 物理块统计消除稀疏文件空洞虚高 + 硬链接 inode 去重 + 符号链接子树防护）；5. 修复大文件雷达删后单应用缓存不同步及父子页面弹窗冲突。"
+              --title "TrollCleaner v2.0.0 旗舰完全体 (iOS 15+ TrollStore)" \
+              --notes "v2.0.0 全部 11 项旗舰功能大满贯更新：1. 首页一键全机安全瘦身（不碰聊天记录）；2. 幽灵孤儿残留扫荡（已卸载 App 无主 AppGroup/Plugin/Data 残骸）；3. 微信/QQ 多账号分开统计与闲置旧号清理；4. 微信/QQ 文档 QuickLook 原生在线翻页预览 + ZIP/IPA 内部文件免解压清单；5. 小程序离线包与开屏广告视频专清；6. 相册模糊/手抖/全黑/过曝废片智能检测；7. 珍贵大视频 HEVC 硬件加速压缩瘦身（省 60%~80%，保留拍摄时间与定位）；8. 实况照片(Live Photo)一键批量转高清静态图（省一半空间）；9. 防误删保护白名单保险箱；10. 清理历史账本与空间暴涨监控预警；11. QQ/微信 SILK v3 & AMR 语音离线解码直接试听与转 M4A 导出。"
           fi

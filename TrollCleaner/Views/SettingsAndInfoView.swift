@@ -9,11 +9,35 @@ import SwiftUI
 
 struct SettingsAndInfoView: View {
     @EnvironmentObject private var viewModel: CleanerViewModel
+    @ObservedObject private var whitelist = WhitelistStore.shared
+    @ObservedObject private var ledger = StorageLedgerStore.shared
     @State private var toastMessage: String?
 
     var body: some View {
         NavigationView {
             List {
+                Section(header: Text("保险箱与账本管理")) {
+                    NavigationLink(destination: WhitelistManagementView()) {
+                        HStack {
+                            Label("保护白名单保险箱", systemImage: "lock.shield.fill")
+                                .foregroundColor(.primary)
+                            Spacer()
+                            Text("\(whitelist.records.count) 项")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    NavigationLink(destination: StorageLedgerView()) {
+                        HStack {
+                            Label("清理历史账本与暴涨监控", systemImage: "chart.bar.doc.horizontal.fill")
+                                .foregroundColor(.primary)
+                            Spacer()
+                            Text(ByteFormatHelper.string(from: ledger.totalHistoricalFreedBytes))
+                                .foregroundColor(.green)
+                        }
+                    }
+                }
+
                 Section(header: Text("扫描范围设置")) {
                     Toggle("包含苹果系统自带应用（谨慎操作）", isOn: $viewModel.includeSystemApps)
                         .onChange(of: viewModel.includeSystemApps) { _ in
@@ -61,7 +85,7 @@ struct SettingsAndInfoView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("1.3.0 (iOS 15+ TrollStore)")
+                        Text("2.0.0 (iOS 15+ TrollStore 旗舰版)")
                             .foregroundColor(.secondary)
                     }
                     HStack {

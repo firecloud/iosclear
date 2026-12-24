@@ -70,3 +70,21 @@
 - **修复视频选择页勾选后回上一级删除无效 & 预览删后残留**：重构 `AppDetailView.swift` 引入共享响应式 `AppDetailController`，在分类选择子页底部直接内置 `FloatingCleanBar`，全工程删除确认改用 iOS 15 100% 稳定的原生 `.alert`（彻底隔离父子弹窗），预览单删或批量清理后即时刷新所有子页面，无需退出重进。
 - **修复相册部分图片全黑**：升级 `PhotoCleanerService.swift` 与 `PhotoAssetPreviewSheet.swift` / `MediaPreviewSheet.swift`，改用单次 `.highQualityFormat` + `requestImageDataAndOrientation` 兜底 + 强制 8-bit sRGB `normalizeForDisplay`（杜绝 10-bit HDR/超长截图黑屏）+ 浅灰背景衬托透明黑字 PNG。
 - **修复全工程审计隐患**：大文件雷达删后同步剔除全局 `deepScanCache` 对应条目；`MediaPreviewService` 全屏图同步 sRGB 规范化；版本号升级至 `v1.3.0` 并推送编译打包。
+
+### v1.3.0 编译验收与成品交付
+- GitHub Actions Run `51366742805`（commit `e6c9d91`）一次编译全步骤通过并发布 `v1.3.0` Release。
+- 已拉取 `TrollCleaner-v1.3.0-iOS15-TrollStore.tipa` 与 `TrollCleaner-v1.3.0-iOS15-TrollStore.ipa`（1,166,685 字节，SHA-256: `44A8C48B4D5018868DDB6BD5E965DB68BD46D15720791941A4A43003E88B1A0E`）到本地 `dist/` 目录。
+
+### v2.0.0 旗舰完全体（11 项全功能大满贯）
+- **首页一键全机安全瘦身**：新增 `OneTapSafeCleanService.swift`、`OneTapSafeCleanView.swift`。
+- **幽灵孤儿残留扫荡**：新增 `OrphanResidueService.swift`、`OrphanResidueView.swift`（硬编码排除系统及已安装应用容器）。
+- **微信 / QQ 多账号分开统计与旧号清理**：新增 `MultiAccountAnalyzer.swift` 并集成至 `AppDetailView.swift`。
+- **文档 QuickLook 在线预览 + ZIP 免解压清单**：新增 `QuickLookPreviewSheet.swift`、`ZipContentsInspector.swift` 并集成至 `MediaPreviewSheet.swift`。
+- **小程序离线包与开屏广告专清**：新增 `CacheCategory.miniAppsAndAds` 及规则引擎深度命中规则。
+- **相册模糊/手抖/全黑/过曝废片识别**：新增 `PhotoQualityAnalyzer.swift` 并接入 `PhotoCleanerService.swift` 与 `PhotoCleanerView.swift`。
+- **大视频 HEVC 硬件压缩瘦身**：新增 `VideoCompressorService.swift`、`VideoCompressorSheet.swift` 并集成至 `PhotoAssetPreviewSheet.swift`。
+- **实况照片一键转静态高清图**：新增 `LivePhotoConverterService.swift` 并集成至 `PhotoCategoryDetailView.swift`。
+- **防误删保护白名单保险箱**：新增 `WhitelistStore.swift`、`WhitelistManagementView`，全清理链路与底层删除器强制拦截保护。
+- **清理账本与空间暴涨监控**：新增 `StorageLedgerStore.swift`、`StorageLedgerView` 及首页暴涨预警条。
+- **QQ/微信 SILK v3 / AMR 离线语音解码试听与转 M4A 导出**：新增 `TSSilkDecoder.h/.m`、`VoiceAudioPlayerService.swift`，CI 流水线自动交叉编译开源 `kn007/silk-v3-decoder` 为 `arm64` 静态库 `libSKP_SILK_SDK.a` 静态链接。
+- 版本号升级至 `v2.0.0` 并推送 GitHub Actions 自动编译打包。
