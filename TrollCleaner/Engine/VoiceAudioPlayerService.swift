@@ -50,12 +50,12 @@ final class VoiceAudioPlayerController: NSObject, ObservableObject, AVAudioPlaye
                 // 1. 优先探测腾讯 SILK v3（无论后缀是 .silk/.slk/.aud 还是无后缀）
                 if TSSilkDecoder.isSilkFile(atPath: sourcePath) {
                     let wavURL = outDir.appendingPathComponent("silk_\(UUID().uuidString).wav")
-                    var err: NSError?
-                    if TSSilkDecoder.decodeSilkFile(atPath: sourcePath, toWavAtPath: wavURL.path, error: &err) {
+                    do {
+                        try TSSilkDecoder.decodeSilkFile(atPath: sourcePath, toWavAtPath: wavURL.path)
                         try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: wavURL.path)
                         return (wavURL, "腾讯 SILK v3 已离线解码播放", nil)
-                    } else {
-                        return (nil, "SILK v3 语音", err?.localizedDescription ?? "SILK 解码失败")
+                    } catch {
+                        return (nil, "SILK v3 语音", error.localizedDescription)
                     }
                 }
 

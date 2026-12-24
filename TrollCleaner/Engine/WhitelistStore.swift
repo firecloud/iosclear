@@ -19,15 +19,31 @@ struct WhitelistRecord: Codable, Identifiable, Hashable {
     let addedDate: Date
 }
 
+/// 独立线程安全集合盒子，供后台扫描与 CleanerService 跨线程 O(1) 查询白名单而不触发 MainActor 隔离告警
+private final class ThreadSafeIdBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids = Set<String>()
+
+    func contains(_ id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return ids.contains(id)
+    }
+
+    func replace(with newIds: Set<String>) {
+        lock.lock()
+        ids = newIds
+        lock.unlock()
+    }
+}
+
 @MainActor
 final class WhitelistStore: ObservableObject {
     static let shared = WhitelistStore()
 
     @Published private(set) var records: [WhitelistRecord] = []
 
-    /// 线程安全只读快照（供后台扫描和 CleanerService 删除器快速 O(1) 查表，避免跨 Actor 阻塞）
-    private let lock = NSLock()
-    private var protectedIdsSnapshot: Set<String> = []
+    private let safeBox = ThreadSafeIdBox()
 
     private let storageURL: URL = {
         let preferred = URL(fileURLWithPath: "/var/mobile/Library/Application Support/TrollCleaner", isDirectory: true)
@@ -49,9 +65,7 @@ final class WhitelistStore: ObservableObject {
 
     /// 线程安全查询某路径或相册 ID 是否受白名单保护（任意线程可调用）
     nonisolated func isProtected(_ id: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return protectedIdsSnapshot.contains(id)
+        safeBox.contains(id)
     }
 
     /// 将缓存文件加入或移出保护白名单
@@ -105,10 +119,7 @@ final class WhitelistStore: ObservableObject {
     }
 
     private func syncSnapshotAndPersist() {
-        let ids = Set(records.map { $0.id })
-        lock.lock()
-        protectedIdsSnapshot = ids
-        lock.unlock()
+        safeBox.replace(with: Set(records.map { $0.id }))
 
         let current = records
         let url = storageURL
@@ -125,8 +136,6 @@ final class WhitelistStore: ObservableObject {
             return
         }
         records = loaded
-        lock.lock()
-        protectedIdsSnapshot = Set(loaded.map { $0.id })
-        lock.unlock()
+        safeBox.replace(with: Set(loaded.map { $0.id }))
     }
 }

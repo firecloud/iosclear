@@ -88,3 +88,7 @@
 - **清理账本与空间暴涨监控**：新增 `StorageLedgerStore.swift`、`StorageLedgerView` 及首页暴涨预警条。
 - **QQ/微信 SILK v3 / AMR 离线语音解码试听与转 M4A 导出**：新增 `TSSilkDecoder.h/.m`、`VoiceAudioPlayerService.swift`，CI 流水线自动交叉编译开源 `kn007/silk-v3-decoder` 为 `arm64` 静态库 `libSKP_SILK_SDK.a` 静态链接。
 - 版本号升级至 `v2.0.0` 并推送 GitHub Actions 自动编译打包。
+
+### 修复 v2.0.0 两处 Swift 并发/桥接编译错误
+- 修复 `VoiceAudioPlayerService.swift` 对 ObjC `NSError**` 自动桥接为 `throws` 方法的 `try TSSilkDecoder.decodeSilkFile(...)` 调用。
+- 修复 `WhitelistStore.swift` 跨线程查询白名单的 MainActor 隔离告警（改为独立 `ThreadSafeIdBox`），并重新推送构建 `v2.0.0`。
