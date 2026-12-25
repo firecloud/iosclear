@@ -204,7 +204,8 @@ enum MemeDetectorEngine {
         }
 
         let clamped = max(0, min(100, score))
-        let isMeme = clamped >= memeScoreThreshold
+        let threshold = CleanerSettingsStore.shared.memeScoreThresholdSnapshot
+        let isMeme = clamped >= threshold
         let reasonText = reasons.isEmpty ? "疑似表情包" : reasons.prefix(2).joined(separator: " · ")
         return MemeDetectionResult(isMeme: isMeme, score: clamped, reason: reasonText)
     }

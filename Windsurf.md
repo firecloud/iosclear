@@ -105,3 +105,18 @@
 - **防息屏与防 OOM 强化**：新增 `IdleTimerGuard` 在扫描/清理/压缩/转静图期间防自动锁屏；`DuplicateGroupListView` 改为 `LazyVStack` + 后台智能全选；`MediaPreviewService` 与 `PhotoCleanerService` 监听低内存警告自动清缩略图缓存。
 - **空目录自动回收**：`CleanerService` 删完缓存后自动安全回收空 `Library/Caches` 和 `tmp` 子目录。
 - 版本号升级至 `v2.1.0` 并推送 GitHub 自动编译。
+
+### v2.1.0 编译验收与成品交付
+- GitHub Actions Run `51715371328`（commit `2536f75`）一次编译全步骤通过并发布 `v2.1.0` Release。
+- 已拉取 `TrollCleaner-v2.1.0-iOS15-TrollStore.tipa` 与 `TrollCleaner-v2.1.0-iOS15-TrollStore.ipa`（1,662,509 字节，SHA-256: `ED1EAEF8595F91270F20FDE110D646616592C6933FBBFD75F1EEF2884AD4A5A2`）到本地 `dist/` 目录。
+
+### v2.2.0 终极完全体（8 项全量进阶功能落地）
+- **全屏预览左右滑页连看边删边勾**：升级 `MediaPreviewSheet.swift` 与 `PhotoAssetPreviewSheet.swift`，支持多图/视频左右轻扫或按钮连看、边看边勾选待删、删后无缝切下一项。
+- **按月份分组 + 单月一键全选**：升级 `MediaGalleryView.swift` 与 `PhotoCategoryDetailView.swift`。
+- **视频批量排队压缩 + 聊天视频 HEVC 压缩存相册**：升级 `VideoCompressorService.swift`、`VideoCompressorSheet.swift`，新增 `BatchVideoCompressorSheet` 与 `CacheVideoCompressorSheet`。
+- **SpaceSniffer 硬盘空间透视图**：新增 `DiskSpaceMapView.swift` 并接入首页工具箱。
+- **常用清理目录捷径**：新增 `FavoriteFolderStore.swift`、`FavoriteFoldersView.swift`，在 `DirectoryBrowserView.swift` 一键星标收藏目录，首页与设置页直达清空。
+- **批量备份导出（批量存相册 + 原生 CRC32 标准 ZIP 打包导出）**：新增 `BatchExportService.swift` 并集成至 `FloatingCleanBar`。
+- **相册大图 HEIF 无损感批量压缩**：新增 `PhotoImageCompressorService.swift` 并集成至 `PhotoCategoryDetailView.swift`。
+- **冷启动秒显上次缓存榜 + 自定义参数中心**：新增 `CleanerSettingsStore.swift`，接入 `CleanerViewModel.swift`、各引擎阈值与 `SettingsAndInfoView.swift`。
+- 版本号升级至 `v2.2.0` 并推送 GitHub 自动编译打包。

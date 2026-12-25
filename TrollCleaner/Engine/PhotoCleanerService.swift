@@ -105,7 +105,7 @@ final class PhotoCleanerService {
             var portraits: [PhotoAssetItem] = []
 
             var totalBytes: Int64 = 0
-            let largeVideoThreshold: Int64 = 50 * 1024 * 1024 // 50MB
+            let largeVideoThreshold: Int64 = CleanerSettingsStore.shared.largeVideoThresholdBytes
 
             var validAssetIds = Set<String>()
             validAssetIds.reserveCapacity(totalCount)

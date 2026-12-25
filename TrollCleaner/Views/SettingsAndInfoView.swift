@@ -11,6 +11,8 @@ struct SettingsAndInfoView: View {
     @EnvironmentObject private var viewModel: CleanerViewModel
     @ObservedObject private var whitelist = WhitelistStore.shared
     @ObservedObject private var ledger = StorageLedgerStore.shared
+    @ObservedObject private var settings = CleanerSettingsStore.shared
+    @ObservedObject private var favStore = FavoriteFolderStore.shared
     @State private var toastMessage: String?
 
     var body: some View {
@@ -27,6 +29,16 @@ struct SettingsAndInfoView: View {
                         }
                     }
 
+                    NavigationLink(destination: FavoriteFoldersView()) {
+                        HStack {
+                            Label("常用清理目录捷径", systemImage: "star.fill")
+                                .foregroundColor(.primary)
+                            Spacer()
+                            Text("\(favStore.records.count) 个")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
                     NavigationLink(destination: StorageLedgerView()) {
                         HStack {
                             Label("清理历史账本与暴涨监控", systemImage: "chart.bar.doc.horizontal.fill")
@@ -34,6 +46,37 @@ struct SettingsAndInfoView: View {
                             Spacer()
                             Text(ByteFormatHelper.string(from: ledger.totalHistoricalFreedBytes))
                                 .foregroundColor(.green)
+                        }
+                    }
+                }
+
+                Section(header: Text("自定义清理参数与阈值")) {
+                    Toggle("启动 App 时自动重新扫描（关闭则秒显上次缓存榜）", isOn: $settings.autoRescanOnLaunch)
+
+                    Picker("相册「超大视频」阈值", selection: $settings.largeVideoThresholdMB) {
+                        Text("20 MB").tag(20)
+                        Text("50 MB（推荐）").tag(50)
+                        Text("100 MB").tag(100)
+                        Text("200 MB").tag(200)
+                    }
+
+                    Picker("「全机大文件雷达」阈值", selection: $settings.bigFileRadarThresholdMB) {
+                        Text("10 MB").tag(10)
+                        Text("20 MB（推荐）").tag(20)
+                        Text("50 MB").tag(50)
+                        Text("100 MB").tag(100)
+                    }
+
+                    Picker("微信/QQ「闲置旧号」判定", selection: $settings.inactiveAccountDays) {
+                        Text("30 天未活跃").tag(30)
+                        Text("90 天未活跃（推荐）").tag(90)
+                        Text("180 天未活跃").tag(180)
+                        Text("365 天未活跃").tag(365)
+                    }
+
+                    Picker("表情包视觉识别严格度", selection: $settings.memeStrictness) {
+                        ForEach(MemeStrictness.allCases) { s in
+                            Text(s.rawValue).tag(s)
                         }
                     }
                 }
@@ -92,7 +135,7 @@ struct SettingsAndInfoView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("2.1.0 (iOS 15+ TrollStore 极速版)")
+                        Text("2.2.0 (iOS 15+ TrollStore 终极版)")
                             .foregroundColor(.secondary)
                     }
                     HStack {

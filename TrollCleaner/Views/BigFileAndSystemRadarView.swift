@@ -188,7 +188,7 @@ struct BigFileAndSystemRadarView: View {
 
             let scanRes = await SystemDeepCleanerService.shared.scanBigFilesAndSystemJunk(
                 apps: appsToScan,
-                minFileSizeBytes: 20 * 1024 * 1024
+                minFileSizeBytes: CleanerSettingsStore.shared.bigFileRadarThresholdBytes
             ) { text, p in
                 Task { @MainActor in
                     self.statusText = text

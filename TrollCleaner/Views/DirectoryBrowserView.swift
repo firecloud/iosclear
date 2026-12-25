@@ -20,13 +20,37 @@ private struct DirectoryFolderEntry: Identifiable {
 }
 
 struct DirectoryBrowserView: View {
+    let appName: String
     let allFiles: [CacheFileItem]
     @ObservedObject var selection: CacheSelectionStore
     let onPreview: (CacheFileItem) -> Void
 
+    @ObservedObject private var favStore = FavoriteFolderStore.shared
     @State private var currentPrefix: String = ""
     @State private var cachedFolders: [DirectoryFolderEntry] = []
     @State private var cachedDirectFiles: [CacheFileItem] = []
+
+    /// 推算当前所在目录的真实磁盘绝对路径（用于一键收藏为清理捷径）
+    private var currentAbsoluteFolderPath: String? {
+        guard !currentPrefix.isEmpty else { return nil }
+        if let sample = cachedDirectFiles.first {
+            return (sample.path as NSString).deletingLastPathComponent
+        }
+        if let firstFile = cachedFolders.first?.deletableItems.first {
+            // 向上回退到 currentPrefix 对应的那一层
+            let fullRel = "\(firstFile.containerLabel)/\(firstFile.relativePath)"
+            if fullRel.hasPrefix(currentPrefix + "/") {
+                let trailing = String(fullRel.dropFirst(currentPrefix.count + 1))
+                let extraDepth = trailing.split(separator: "/").count
+                var p = firstFile.path
+                for _ in 0..<extraDepth {
+                    p = (p as NSString).deletingLastPathComponent
+                }
+                return p
+            }
+        }
+        return nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -173,6 +197,27 @@ struct DirectoryBrowserView: View {
             }
 
             Spacer()
+
+            if let absPath = currentAbsoluteFolderPath {
+                let isFav = favStore.isFavorited(path: absPath)
+                Button(action: {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    let folderName = (absPath as NSString).lastPathComponent
+                    favStore.toggleFavorite(
+                        path: absPath,
+                        title: "\(appName) · \(folderName)",
+                        appName: appName,
+                        relativeDisplay: currentPrefix
+                    )
+                }) {
+                    HStack(spacing: 3) {
+                        Image(systemName: isFav ? "star.fill" : "star")
+                        Text(isFav ? "已收藏" : "存捷径")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(isFav ? .orange : .accentColor)
+                }
+            }
 
             if !currentPrefix.isEmpty {
                 Button("根目录") {

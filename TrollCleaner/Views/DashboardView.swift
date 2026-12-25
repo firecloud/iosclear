@@ -297,10 +297,30 @@ struct DashboardView: View {
             }
             .buttonStyle(.plain)
 
+            NavigationLink(destination: DiskSpaceMapView()) {
+                toolGridTile(
+                    icon: "chart.pie.fill",
+                    colors: [.teal, .blue],
+                    title: "硬盘空间透视",
+                    subtitle: "彩色占比抓空间黑洞"
+                )
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink(destination: FavoriteFoldersView()) {
+                toolGridTile(
+                    icon: "star.fill",
+                    colors: [.yellow, .orange],
+                    title: "常用清理捷径",
+                    subtitle: "收藏高频目录一键清"
+                )
+            }
+            .buttonStyle(.plain)
+
             NavigationLink(destination: StorageLedgerView()) {
                 toolGridTile(
                     icon: "chart.bar.doc.horizontal.fill",
-                    colors: [.blue, .teal],
+                    colors: [.blue, .cyan],
                     title: "账本与暴涨榜",
                     subtitle: ledger.totalHistoricalFreedBytes > 0
                         ? "累计省 \(ByteFormatHelper.string(from: ledger.totalHistoricalFreedBytes))"

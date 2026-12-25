@@ -42,7 +42,8 @@ struct ContentView: View {
                 .tag(3)
         }
         .onAppear {
-            if viewModel.apps.isEmpty && !viewModel.isScanningApps {
+            // 若已有上次扫描快照且用户未开启「启动自动重扫」，则冷启动瞬间零等待呈现列表！
+            if (viewModel.apps.isEmpty || CleanerSettingsStore.shared.autoRescanOnLaunch) && !viewModel.isScanningApps {
                 viewModel.startFullAppScan()
             }
         }

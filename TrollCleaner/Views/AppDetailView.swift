@@ -151,8 +151,11 @@ struct AppDetailView: View {
     @StateObject private var controller = AppDetailController()
 
     @State private var selectedTab: AppDetailTab = .categories
-    @State private var previewItem: CacheFileItem?
+    @State private var previewContext: MediaPreviewContext?
     @State private var cleanAlertMessage: String?
+    @State private var exportShareURL: URL?
+    @State private var isExportingBatch: Bool = false
+    @State private var exportProgressText: String = ""
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -170,20 +173,21 @@ struct AppDetailView: View {
                             controller: controller,
                             selection: controller.selection,
                             onJumpToGallery: { selectedTab = .mediaGallery },
-                            onPreview: { item in previewItem = item }
+                            onPreview: { item in previewContext = MediaPreviewContext(items: [item], initialIndex: 0) }
                         )
                     case .mediaGallery:
                         MediaGalleryView(
                             mediaItems: result.visualMediaItems,
                             dataRevision: controller.dataRevision,
                             selection: controller.selection,
-                            onPreview: { item in previewItem = item }
+                            onPreviewContext: { ctx in previewContext = ctx }
                         )
                     case .directory:
                         DirectoryBrowserView(
+                            appName: app.displayName,
                             allFiles: result.allFiles,
                             selection: controller.selection,
-                            onPreview: { item in previewItem = item }
+                            onPreview: { item in previewContext = MediaPreviewContext(items: [item], initialIndex: 0) }
                         )
                     }
                 } else {
@@ -195,7 +199,10 @@ struct AppDetailView: View {
             if controller.scanResult != nil && !controller.isScanning {
                 FloatingCleanBar(
                     selection: controller.selection,
-                    isCleaning: controller.isCleaning,
+                    isCleaning: controller.isCleaning || isExportingBatch,
+                    exportStatusText: isExportingBatch ? exportProgressText : nil,
+                    onBatchSaveToAlbum: { runBatchSaveToAlbum() },
+                    onBatchExportZip: { runBatchExportZip() },
                     onConfirmClean: {
                         controller.cleanCurrentSelection(app: app, viewModel: viewModel) { msg in
                             cleanAlertMessage = msg
@@ -225,11 +232,23 @@ struct AppDetailView: View {
                 controller.dataRevision += 1
             }
         }
-        .sheet(item: $previewItem) { item in
-            MediaPreviewSheet(item: item) { deletedItem in
+        .sheet(item: $previewContext) { ctx in
+            MediaPreviewSheet(
+                items: ctx.items,
+                initialIndex: ctx.initialIndex,
+                selection: controller.selection
+            ) { deletedItem in
                 controller.executeClean(items: [deletedItem], app: app, viewModel: viewModel) { msg in
                     cleanAlertMessage = msg
                 }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { exportShareURL != nil },
+            set: { if !$0 { exportShareURL = nil } }
+        )) {
+            if let url = exportShareURL {
+                ShareSheet(activityItems: [url])
             }
         }
         .alert("清理完成", isPresented: Binding(
@@ -296,6 +315,73 @@ struct AppDetailView: View {
         return tab.rawValue
     }
 
+    // MARK: - 批量保存至相册与打包 ZIP 导出
+
+    private func runBatchSaveToAlbum() {
+        guard let result = controller.scanResult else { return }
+        let items = controller.selection.resolvedItems(from: result.fileByPath)
+        guard !items.isEmpty else { return }
+        isExportingBatch = true
+        IdleTimerGuard.shared.beginKeepAwake()
+        exportProgressText = "正在存相册..."
+
+        Task {
+            let report = await BatchExportService.shared.batchSaveToPhotoLibrary(items: items) { done, total in
+                Task { @MainActor in
+                    self.exportProgressText = "存相册 \(done)/\(total)"
+                }
+            }
+            await MainActor.run {
+                IdleTimerGuard.shared.endKeepAwake()
+                self.isExportingBatch = false
+                self.exportProgressText = ""
+                var msg = "已成功将 \(report.savedCount) 个图片/视频保存到手机系统相册。"
+                if report.skippedNonMediaCount > 0 {
+                    msg += "\n已跳过 \(report.skippedNonMediaCount) 个非媒体文件（文档/语音可使用「打包 ZIP 导出」）。"
+                }
+                if report.failedCount > 0 {
+                    msg += "\n另有 \(report.failedCount) 个保存失败：\(report.firstError ?? "格式不支持")"
+                }
+                self.cleanAlertMessage = msg
+            }
+        }
+    }
+
+    private func runBatchExportZip() {
+        guard let result = controller.scanResult else { return }
+        let items = controller.selection.resolvedItems(from: result.fileByPath)
+        guard !items.isEmpty else { return }
+        isExportingBatch = true
+        IdleTimerGuard.shared.beginKeepAwake()
+        exportProgressText = "正在打包 ZIP..."
+
+        Task {
+            do {
+                let zipURL = try await BatchExportService.shared.createZipArchive(
+                    from: items,
+                    archivePrefix: app.displayName
+                ) { done, total in
+                    Task { @MainActor in
+                        self.exportProgressText = "打包 \(done)/\(total)"
+                    }
+                }
+                await MainActor.run {
+                    IdleTimerGuard.shared.endKeepAwake()
+                    self.isExportingBatch = false
+                    self.exportProgressText = ""
+                    self.exportShareURL = zipURL
+                }
+            } catch {
+                await MainActor.run {
+                    IdleTimerGuard.shared.endKeepAwake()
+                    self.isExportingBatch = false
+                    self.exportProgressText = ""
+                    self.cleanAlertMessage = "打包 ZIP 失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
     // MARK: - 扫描中动画视图
 
     private var scanningPlaceholder: some View {
@@ -323,18 +409,28 @@ struct AppDetailView: View {
     }
 }
 
-/// 独立的底部悬浮清理栏（使用 iOS 15 100% 稳定触发的 .alert 确认弹窗 + O(1) 增量计数）
+/// 独立的底部悬浮清理栏（含批量导出/存相册菜单 + O(1) 增量计数 + 原生 .alert 确认）
 struct FloatingCleanBar: View {
     @ObservedObject var selection: CacheSelectionStore
     let isCleaning: Bool
+    var exportStatusText: String? = nil
+    var onBatchSaveToAlbum: (() -> Void)? = nil
+    var onBatchExportZip: (() -> Void)? = nil
     let onConfirmClean: () -> Void
 
     @State private var showCleanConfirm: Bool = false
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                if selection.isBatchUpdating {
+                if let expText = exportStatusText {
+                    HStack(spacing: 6) {
+                        ProgressView().scaleEffect(0.75)
+                        Text(expText)
+                            .font(.caption)
+                            .foregroundColor(.blue)
+                    }
+                } else if selection.isBatchUpdating {
                     HStack(spacing: 6) {
                         ProgressView().scaleEffect(0.75)
                         Text("正在批量更新勾选...")
@@ -353,12 +449,42 @@ struct FloatingCleanBar: View {
 
             Spacer()
 
-            if selection.selectedCount > 0 && !selection.isBatchUpdating {
-                Button("清空勾选") {
-                    selection.clearAll()
+            if selection.selectedCount > 0 && !selection.isBatchUpdating && !isCleaning {
+                if onBatchSaveToAlbum != nil || onBatchExportZip != nil {
+                    Menu {
+                        if let saveAction = onBatchSaveToAlbum {
+                            Button(action: saveAction) {
+                                Label("批量存到系统相册（图/视频）", systemImage: "square.and.arrow.down.on.square")
+                            }
+                        }
+                        if let zipAction = onBatchExportZip {
+                            Button(action: zipAction) {
+                                Label("打包成 ZIP 导出备份", systemImage: "archivebox.fill")
+                            }
+                        }
+                        Divider()
+                        Button("清空勾选", role: .destructive) {
+                            selection.clearAll()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "square.and.arrow.up")
+                            Text("备份")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 9)
+                        .background(Color.blue.opacity(0.15))
+                        .foregroundColor(.blue)
+                        .cornerRadius(10)
+                    }
+                } else {
+                    Button("清空") {
+                        selection.clearAll()
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
                 }
-                .font(.caption.weight(.medium))
-                .foregroundColor(.secondary)
             }
 
             Button(action: {
@@ -371,10 +497,10 @@ struct FloatingCleanBar: View {
                     } else {
                         Image(systemName: "trash.fill")
                     }
-                    Text(isCleaning ? "清理中..." : "立即清理")
+                    Text(isCleaning ? "处理中..." : "立即清理")
                         .fontWeight(.semibold)
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 11)
                 .background(selection.selectedCount == 0 || isCleaning || selection.isBatchUpdating ? Color.gray : Color.red)
                 .foregroundColor(.white)
@@ -623,7 +749,7 @@ private struct CategoryDetailFileListView: View {
     @State private var useGridLayout: Bool
     @State private var cachedItems: [CacheFileItem] = []
     @State private var cachedTotalBytes: Int64 = 0
-    @State private var localPreviewItem: CacheFileItem?
+    @State private var localPreviewContext: MediaPreviewContext?
     @State private var localCleanAlertMessage: String?
 
     private let gridColumns = [
@@ -673,12 +799,13 @@ private struct CategoryDetailFileListView: View {
                         .padding(.vertical, 8)
 
                         LazyVGrid(columns: gridColumns, spacing: 3) {
-                            ForEach(Array(cachedItems.prefix(displayLimit))) { item in
+                            let visibleSlice = Array(cachedItems.prefix(displayLimit))
+                            ForEach(Array(visibleSlice.enumerated()), id: \.element.id) { idx, item in
                                 MediaThumbnailCell(
                                     item: item,
                                     isSelected: selection.contains(item.path),
                                     isSelectionMode: false,
-                                    onTapCell: { localPreviewItem = item },
+                                    onTapCell: { localPreviewContext = MediaPreviewContext(items: visibleSlice, initialIndex: idx) },
                                     onTapCheck: {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                         selection.toggle(item)
@@ -718,7 +845,8 @@ private struct CategoryDetailFileListView: View {
                         }
 
                         Section(header: Text("共 \(cachedItems.count) 个文件 · \(ByteFormatHelper.string(from: cachedTotalBytes))")) {
-                            ForEach(Array(cachedItems.prefix(displayLimit))) { item in
+                            let visibleSlice = Array(cachedItems.prefix(displayLimit))
+                            ForEach(Array(visibleSlice.enumerated()), id: \.element.id) { idx, item in
                                 FileItemRowView(
                                     item: item,
                                     isSelected: selection.contains(item.path),
@@ -726,7 +854,7 @@ private struct CategoryDetailFileListView: View {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                         selection.toggle(item)
                                     },
-                                    onTapPreview: { localPreviewItem = item }
+                                    onTapPreview: { localPreviewContext = MediaPreviewContext(items: visibleSlice, initialIndex: idx) }
                                 )
                             }
 
@@ -772,8 +900,12 @@ private struct CategoryDetailFileListView: View {
             // 预览页单删或批量清理后，立即同步移除已删条目！
             rebuildFilteredItems(query: searchText)
         }
-        .sheet(item: $localPreviewItem) { item in
-            MediaPreviewSheet(item: item) { deletedItem in
+        .sheet(item: $localPreviewContext) { ctx in
+            MediaPreviewSheet(
+                items: ctx.items,
+                initialIndex: ctx.initialIndex,
+                selection: selection
+            ) { deletedItem in
                 controller.executeClean(items: [deletedItem], app: app, viewModel: viewModel) { msg in
                     localCleanAlertMessage = msg
                 }

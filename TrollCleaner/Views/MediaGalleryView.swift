@@ -53,20 +53,29 @@ enum MediaSortType: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private struct MonthCacheSection: Identifiable {
+    let id: String       // "2026年12月"
+    let title: String
+    let items: [CacheFileItem]
+    let totalBytes: Int64
+}
+
 struct MediaGalleryView: View {
     let mediaItems: [CacheFileItem]
     let dataRevision: Int
     @ObservedObject var selection: CacheSelectionStore
-    let onPreview: (CacheFileItem) -> Void
+    let onPreviewContext: (MediaPreviewContext) -> Void
 
     @State private var filter: MediaFilterType = .all
     @State private var ageFilter: MediaAgeFilter = .allTime
     @State private var sortType: MediaSortType = .sizeDesc
+    @State private var groupByMonth: Bool = false
     @State private var isSelectionMode: Bool = false
     @State private var displayLimit: Int = 240
 
-    /// 预缓存当前筛选+排序结果，避免打勾刷新时反复对几万项 filter/sort 导致卡顿！
+    /// 预缓存当前筛选+排序结果与按月分组缓存，打勾绝不重算！
     @State private var cachedFilteredItems: [CacheFileItem] = []
+    @State private var cachedMonthSections: [MonthCacheSection] = []
     @State private var cachedTotalBytes: Int64 = 0
 
     /// 表情包识别结果缓存
@@ -118,41 +127,84 @@ struct MediaGalleryView: View {
                 .padding(.vertical, 60)
             } else {
                 ScrollView {
-                    let visibleSlice = Array(cachedFilteredItems.prefix(displayLimit))
-
-                    LazyVGrid(columns: columns, spacing: 3) {
-                        ForEach(visibleSlice) { item in
-                            MediaThumbnailCell(
-                                item: item,
-                                badgeTag: cellTag(for: item),
-                                isSelected: selection.contains(item.path),
-                                isSelectionMode: isSelectionMode,
-                                onTapCell: {
-                                    if isSelectionMode {
-                                        fastToggle(item)
-                                    } else {
-                                        onPreview(item)
+                    if groupByMonth {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            ForEach(cachedMonthSections) { section in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text(section.title)
+                                            .font(.subheadline.weight(.bold))
+                                        Text("\(section.items.count) 项 · \(ByteFormatHelper.string(from: section.totalBytes))")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                        Spacer()
+                                        Button("全选本月") {
+                                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                            selection.selectMany(section.items)
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.orange)
                                     }
-                                },
-                                onTapCheck: {
-                                    fastToggle(item)
-                                }
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 3)
+                                    .padding(.horizontal, 12)
+                                    .padding(.top, 6)
 
-                    if cachedFilteredItems.count > displayLimit {
-                        Button(action: {
-                            displayLimit += 240
-                        }) {
-                            Text("继续加载更多（剩余 \(cachedFilteredItems.count - displayLimit) 项）")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(Color(.secondarySystemGroupedBackground))
-                                .cornerRadius(10)
-                                .padding(12)
+                                    LazyVGrid(columns: columns, spacing: 3) {
+                                        ForEach(Array(section.items.prefix(120).enumerated()), id: \.element.id) { idx, item in
+                                            MediaThumbnailCell(
+                                                item: item,
+                                                badgeTag: cellTag(for: item),
+                                                isSelected: selection.contains(item.path),
+                                                isSelectionMode: isSelectionMode,
+                                                onTapCell: {
+                                                    if isSelectionMode {
+                                                        fastToggle(item)
+                                                    } else {
+                                                        onPreviewContext(MediaPreviewContext(items: Array(section.items.prefix(200)), initialIndex: idx))
+                                                    }
+                                                },
+                                                onTapCheck: { fastToggle(item) }
+                                            )
+                                        }
+                                    }
+                                    .padding(.horizontal, 3)
+                                }
+                            }
+                        }
+                    } else {
+                        let visibleSlice = Array(cachedFilteredItems.prefix(displayLimit))
+
+                        LazyVGrid(columns: columns, spacing: 3) {
+                            ForEach(Array(visibleSlice.enumerated()), id: \.element.id) { idx, item in
+                                MediaThumbnailCell(
+                                    item: item,
+                                    badgeTag: cellTag(for: item),
+                                    isSelected: selection.contains(item.path),
+                                    isSelectionMode: isSelectionMode,
+                                    onTapCell: {
+                                        if isSelectionMode {
+                                            fastToggle(item)
+                                        } else {
+                                            onPreviewContext(MediaPreviewContext(items: visibleSlice, initialIndex: idx))
+                                        }
+                                    },
+                                    onTapCheck: { fastToggle(item) }
+                                )
+                            }
+                        }
+                        .padding(.horizontal, 3)
+
+                        if cachedFilteredItems.count > displayLimit {
+                            Button(action: {
+                                displayLimit += 240
+                            }) {
+                                Text("继续加载更多（剩余 \(cachedFilteredItems.count - displayLimit) 项）")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color(.secondarySystemGroupedBackground))
+                                    .cornerRadius(10)
+                                    .padding(12)
+                            }
                         }
                     }
 
@@ -185,6 +237,9 @@ struct MediaGalleryView: View {
         }
         .onChange(of: sortType) { _ in
             rebuildFilteredCache()
+        }
+        .onChange(of: groupByMonth) { _ in
+            rebuildMonthSectionsIfNeeded()
         }
     }
 
@@ -276,6 +331,16 @@ struct MediaGalleryView: View {
                     .font(.caption.weight(.medium))
                 }
 
+                Button(action: { groupByMonth.toggle() }) {
+                    Text(groupByMonth ? "按月✓" : "按月")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(groupByMonth ? Color.purple : Color.purple.opacity(0.12))
+                        .foregroundColor(groupByMonth ? .white : .purple)
+                        .cornerRadius(8)
+                }
+
                 Button(action: { isSelectionMode.toggle() }) {
                     Text(isSelectionMode ? "完成" : "多选")
                         .font(.caption.weight(.semibold))
@@ -345,6 +410,29 @@ struct MediaGalleryView: View {
 
         cachedFilteredItems = base
         cachedTotalBytes = base.reduce(0) { $0 + $1.size }
+        rebuildMonthSectionsIfNeeded()
+    }
+
+    private func rebuildMonthSectionsIfNeeded() {
+        guard groupByMonth else {
+            cachedMonthSections = []
+            return
+        }
+        let cal = Calendar.current
+        let grouped = Dictionary(grouping: cachedFilteredItems) { item -> String in
+            let comps = cal.dateComponents([.year, .month], from: item.modificationDate)
+            let y = comps.year ?? 2000
+            let m = comps.month ?? 1
+            return String(format: "%04d年%02d月", y, m)
+        }
+        cachedMonthSections = grouped.map { key, list in
+            MonthCacheSection(
+                id: key,
+                title: key,
+                items: list,
+                totalBytes: list.reduce(0) { $0 + $1.size }
+            )
+        }.sorted { $0.id > $1.id }
     }
 
     /// 极速 O(1) 勾选 + 轻触觉震动

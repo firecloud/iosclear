@@ -14,8 +14,9 @@ struct TrollCleanerApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        // 启动时清理上次可能遗留的预览软链与临时视频副本
+        // 启动时清理上次可能遗留的预览软链、临时视频副本与导出 ZIP
         MediaPreviewService.shared.clearTemporaryFiles()
+        BatchExportService.shared.cleanupExports()
     }
 
     var body: some Scene {

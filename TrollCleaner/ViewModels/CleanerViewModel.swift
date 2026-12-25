@@ -34,8 +34,42 @@ final class CleanerViewModel: ObservableObject {
 
     private var scanTask: Task<Void, Never>?
 
+    private let appsCacheURL: URL = {
+        let preferred = URL(fileURLWithPath: "/var/mobile/Library/Application Support/TrollCleaner", isDirectory: true)
+        let fm = FileManager.default
+        if (try? fm.createDirectory(at: preferred, withIntermediateDirectories: true)) != nil,
+           fm.isWritableFile(atPath: preferred.path) {
+            return preferred.appendingPathComponent("last_apps_snapshot.json")
+        }
+        let fallback = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let dir = fallback.appendingPathComponent("TrollCleaner", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("last_apps_snapshot.json")
+    }()
+
     init() {
         refreshEnvironment()
+        loadCachedAppsSnapshot()
+    }
+
+    private func loadCachedAppsSnapshot() {
+        guard let data = try? Data(contentsOf: appsCacheURL),
+              let saved = try? JSONDecoder().decode([AppContainerInfo].self, from: data),
+              !saved.isEmpty else { return }
+        self.apps = sortApps(saved)
+        let totalStr = ByteFormatHelper.string(from: self.totalEstimatedCacheSize)
+        self.scanStatusText = "已秒显上次扫描快照（\(saved.count) 个应用 · 约 \(totalStr) 缓存），可随时点刷新重扫"
+    }
+
+    private func persistAppsSnapshot() {
+        let current = apps
+        let url = appsCacheURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(current) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     /// 刷新设备存储空间与 TrollStore 无沙盒状态
@@ -118,6 +152,7 @@ final class CleanerViewModel: ObservableObject {
                 self.apps = self.sortApps(results)
                 self.isScanningApps = false
                 self.scanProgress = 1.0
+                self.persistAppsSnapshot()
                 StorageLedgerStore.shared.updateScanSnapshot(apps: self.apps)
                 let totalCacheStr = ByteFormatHelper.string(from: self.totalEstimatedCacheSize)
                 self.scanStatusText = "扫描完成：共 \(self.apps.count) 个应用，发现约 \(totalCacheStr) 可分析缓存"

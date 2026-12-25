@@ -8,7 +8,7 @@
 import Foundation
 
 /// 已知重点适配 App 类型（用于提供专属中文标注与入口）
-enum KnownAppProfile: String, Hashable {
+enum KnownAppProfile: String, Codable, Hashable {
     case qq = "QQ 专清"
     case tim = "TIM 专清"
     case wechat = "微信专清"
@@ -58,8 +58,8 @@ enum KnownAppProfile: String, Hashable {
     }
 }
 
-/// 单个应用的数据容器和扫描摘要信息
-struct AppContainerInfo: Identifiable, Hashable {
+/// 单个应用的数据容器和扫描摘要信息（支持 Codable 以实现冷启动秒显上次缓存榜）
+struct AppContainerInfo: Identifiable, Codable, Hashable {
     let id: String // 使用 bundleIdentifier 作为唯一标识
     let bundleIdentifier: String
     let displayName: String

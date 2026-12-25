@@ -76,7 +76,8 @@ enum MultiAccountAnalyzer {
             let latestDate = items.map { $0.modificationDate }.max() ?? Date.distantPast
             let inactiveDays = max(0, Int(now.timeIntervalSince(latestDate) / 86400))
             let isZeroWeChat = (key == "00000000000000000000000000000000")
-            let isInactive = !isZeroWeChat && inactiveDays >= 90
+            let inactiveThreshold = CleanerSettingsStore.shared.inactiveAccountDaysSnapshot
+            let isInactive = !isZeroWeChat && inactiveDays >= inactiveThreshold
 
             let title: String
             if profile == .qq || profile == .tim {

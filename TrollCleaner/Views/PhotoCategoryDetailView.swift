@@ -17,6 +17,13 @@ enum PhotoGridSortMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private struct MonthPhotoSection: Identifiable {
+    let id: String
+    let title: String
+    let items: [PhotoAssetItem]
+    let totalBytes: Int64
+}
+
 struct PhotoCategoryDetailView: View {
     let categoryType: PhotoCategoryType
 
@@ -24,17 +31,24 @@ struct PhotoCategoryDetailView: View {
     @ObservedObject private var whitelist = WhitelistStore.shared
 
     @State private var sortMode: PhotoGridSortMode = .sizeDesc
+    @State private var groupByMonth: Bool = false
     @State private var selectedIds: Set<String> = []
     @State private var selectedBytes: Int64 = 0
     @State private var cachedItems: [PhotoAssetItem] = []
+    @State private var cachedMonthSections: [MonthPhotoSection] = []
     @State private var cachedTotalBytes: Int64 = 0
-    @State private var previewItem: PhotoAssetItem?
+    @State private var previewContext: PhotoPreviewContext?
     @State private var displayLimit: Int = 240
     @State private var isDeleting: Bool = false
     @State private var isBatchSelecting: Bool = false
     @State private var isConvertingLive: Bool = false
     @State private var convertProgressText: String = ""
     @State private var showConvertLiveConfirm: Bool = false
+    @State private var isCompressingPhotos: Bool = false
+    @State private var photoCompressProgressText: String = ""
+    @State private var showCompressPhotosConfirm: Bool = false
+    @State private var showBatchVideoCompressSheet: Bool = false
+    @State private var batchVideoTargets: [PhotoAssetItem] = []
     @State private var resultAlertMessage: String?
 
     private let columns = [
@@ -56,6 +70,22 @@ struct PhotoCategoryDetailView: View {
         }
         cachedItems = sorted
         cachedTotalBytes = sorted.reduce(0) { $0 + $1.fileSize }
+        rebuildMonthSectionsIfNeeded()
+    }
+
+    private func rebuildMonthSectionsIfNeeded() {
+        guard groupByMonth else {
+            cachedMonthSections = []
+            return
+        }
+        let cal = Calendar.current
+        let grouped = Dictionary(grouping: cachedItems) { item -> String in
+            let comps = cal.dateComponents([.year, .month], from: item.creationDate)
+            return String(format: "%04d年%02d月", comps.year ?? 2000, comps.month ?? 1)
+        }
+        cachedMonthSections = grouped.map { key, list in
+            MonthPhotoSection(id: key, title: key, items: list, totalBytes: list.reduce(0) { $0 + $1.fileSize })
+        }.sorted { $0.id > $1.id }
     }
 
     var body: some View {
@@ -78,25 +108,61 @@ struct PhotoCategoryDetailView: View {
                     .frame(maxWidth: .infinity)
                 } else {
                     ScrollView {
-                        let visibleSlice = Array(cachedItems.prefix(displayLimit))
+                        if groupByMonth {
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                ForEach(cachedMonthSections) { section in
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text(section.title)
+                                                .font(.subheadline.weight(.bold))
+                                            Text("\(section.items.count) 项 · \(ByteFormatHelper.string(from: section.totalBytes))")
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                            Spacer()
+                                            Button("全选本月") {
+                                                selectMonthItems(section.items)
+                                            }
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.orange)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.top, 6)
 
-                        LazyVGrid(columns: columns, spacing: 3) {
-                            ForEach(visibleSlice) { item in
-                                photoGridCell(item)
+                                        LazyVGrid(columns: columns, spacing: 3) {
+                                            let slice = Array(section.items.prefix(150))
+                                            ForEach(Array(slice.enumerated()), id: \.element.id) { idx, item in
+                                                photoGridCell(item, onTapPreview: {
+                                                    previewContext = PhotoPreviewContext(items: slice, initialIndex: idx)
+                                                })
+                                            }
+                                        }
+                                        .padding(.horizontal, 3)
+                                    }
+                                }
                             }
-                        }
-                        .padding(.horizontal, 3)
+                        } else {
+                            let visibleSlice = Array(cachedItems.prefix(displayLimit))
 
-                        if cachedItems.count > displayLimit {
-                            Button("继续加载更多（剩余 \(cachedItems.count - displayLimit) 项）") {
-                                displayLimit += 240
+                            LazyVGrid(columns: columns, spacing: 3) {
+                                ForEach(Array(visibleSlice.enumerated()), id: \.element.id) { idx, item in
+                                    photoGridCell(item, onTapPreview: {
+                                        previewContext = PhotoPreviewContext(items: visibleSlice, initialIndex: idx)
+                                    })
+                                }
                             }
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Color(.secondarySystemGroupedBackground))
-                            .cornerRadius(10)
-                            .padding(12)
+                            .padding(.horizontal, 3)
+
+                            if cachedItems.count > displayLimit {
+                                Button("继续加载更多（剩余 \(cachedItems.count - displayLimit) 项）") {
+                                    displayLimit += 240
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color(.secondarySystemGroupedBackground))
+                                .cornerRadius(10)
+                                .padding(12)
+                            }
                         }
 
                         Color.clear.frame(height: 82)
@@ -113,6 +179,7 @@ struct PhotoCategoryDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { rebuildCachedItems() }
         .onChange(of: sortMode) { _ in rebuildCachedItems() }
+        .onChange(of: groupByMonth) { _ in rebuildMonthSectionsIfNeeded() }
         .onChange(of: viewModel.categorySummary(for: categoryType)?.items.count ?? 0) { _ in rebuildCachedItems() }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -123,10 +190,29 @@ struct PhotoCategoryDetailView: View {
                 }
             }
         }
-        .sheet(item: $previewItem) { item in
-            PhotoAssetPreviewSheet(item: item) { deleted in
-                performDelete(items: [deleted])
+        .sheet(item: $previewContext) { ctx in
+            PhotoAssetPreviewSheet(
+                items: ctx.items,
+                initialIndex: ctx.initialIndex,
+                isSelectedCheck: { id in selectedIds.contains(id) },
+                onToggleSelect: { toggled in toggleSelect(toggled) },
+                onDelete: { deleted in performDelete(items: [deleted]) }
+            )
+        }
+        .sheet(isPresented: $showBatchVideoCompressSheet) {
+            BatchVideoCompressorSheet(videos: batchVideoTargets, photoVM: viewModel) {
+                selectedIds.removeAll()
+                selectedBytes = 0
+                viewModel.startScan()
             }
+        }
+        .alert("确认批量 HEIF 无损感压缩选中的 \(selectedIds.count) 张照片？", isPresented: $showCompressPhotosConfirm) {
+            Button("开始压缩（保留时间与定位）") {
+                performBatchCompressPhotos()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将把 >400KB 的大图转为高画质 HEIF（至少省 18% 才替换），原图安全移入「最近删除」，通常可省 60%~75% 空间。")
         }
         .alert("确认将选中的 \(selectedIds.count) 张实况照片转为静态高清图？", isPresented: $showConvertLiveConfirm) {
             Button("立即转换（保留原图省一半空间）") {
@@ -159,6 +245,16 @@ struct PhotoCategoryDetailView: View {
 
                 Spacer()
 
+                Button(action: { groupByMonth.toggle() }) {
+                    Text(groupByMonth ? "按月✓" : "按月")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(groupByMonth ? Color.purple : Color.purple.opacity(0.12))
+                        .foregroundColor(groupByMonth ? .white : .purple)
+                        .cornerRadius(8)
+                }
+
                 Menu {
                     Picker("排序方式", selection: $sortMode) {
                         ForEach(PhotoGridSortMode.allCases) { mode in
@@ -172,6 +268,77 @@ struct PhotoCategoryDetailView: View {
                     }
                     .font(.caption.weight(.semibold))
                 }
+            }
+
+            // 视频分类专属：多选批量排队 HEVC 硬件压缩瘦身
+            if (categoryType == .largeVideos || categoryType == .allVideos || categoryType == .screenRecordings) && !cachedItems.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "wand.and.stars")
+                        .foregroundColor(.blue)
+                    Text("勾选多个大视频一键排队 HEVC 压小，省 60%~80% 不删回忆")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button(action: {
+                        let chosen = cachedItems.filter { selectedIds.contains($0.id) && $0.isVideo }
+                        let targets = chosen.isEmpty ? Array(cachedItems.prefix(10)) : chosen
+                        if !targets.isEmpty {
+                            batchVideoTargets = targets
+                            showBatchVideoCompressSheet = true
+                        }
+                    }) {
+                        Text(selectedIds.isEmpty ? "压缩前10大视频" : "批量压缩(\(selectedIds.count))")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.blue)
+                            .foregroundColor(.white)
+                            .cornerRadius(8)
+                    }
+                }
+                .padding(.top, 4)
+            }
+
+            // 静态大图分类专属：HEIF 无损感批量照片瘦身
+            if (categoryType == .allPhotos || categoryType == .selfies || categoryType == .portraits || categoryType == .screenshots) && !cachedItems.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "photo.fill")
+                        .foregroundColor(.teal)
+                    if isCompressingPhotos {
+                        ProgressView().scaleEffect(0.8)
+                        Text(photoCompressProgressText)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        Text("勾选大体积照片可一键转高画质 HEIF，保图省 60%~75% 空间")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(action: {
+                        if !selectedIds.isEmpty {
+                            showCompressPhotosConfirm = true
+                        } else {
+                            // 自动挑选前 30 张最大的图
+                            let topBig = Array(cachedItems.filter { $0.fileSize >= 1_000_000 && !whitelist.isProtected($0.id) }.prefix(30))
+                            if !topBig.isEmpty {
+                                selectedIds = Set(topBig.map { $0.id })
+                                selectedBytes = topBig.reduce(0) { $0 + $1.fileSize }
+                                showCompressPhotosConfirm = true
+                            }
+                        }
+                    }) {
+                        Text(selectedIds.isEmpty ? "压前30大图" : "HEIF瘦身(\(selectedIds.count))")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.teal)
+                            .foregroundColor(.white)
+                            .cornerRadius(8)
+                    }
+                    .disabled(isCompressingPhotos)
+                }
+                .padding(.top, 4)
             }
 
             // 实况照片专属工具条：一键批量转静态高清照片（保留原图省一半空间）
@@ -212,7 +379,7 @@ struct PhotoCategoryDetailView: View {
         .background(Color(.secondarySystemGroupedBackground))
     }
 
-    private func photoGridCell(_ item: PhotoAssetItem) -> some View {
+    private func photoGridCell(_ item: PhotoAssetItem, onTapPreview: @escaping () -> Void) -> some View {
         let isProtected = whitelist.isProtected(item.id)
         let isSelected = !isProtected && selectedIds.contains(item.id)
         return GeometryReader { geo in
@@ -296,9 +463,7 @@ struct PhotoCategoryDetailView: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture {
-                previewItem = item
-            }
+            .onTapGesture(perform: onTapPreview)
         }
         .aspectRatio(1, contentMode: .fit)
         .clipped()
@@ -411,6 +576,48 @@ struct PhotoCategoryDetailView: View {
                 self.selectedIds = newIds
                 self.selectedBytes = bytes
                 self.isBatchSelecting = false
+            }
+        }
+    }
+
+    private func selectMonthItems(_ monthItems: [PhotoAssetItem]) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let protected = WhitelistStore.shared.protectedIdsSnapshot()
+        for item in monthItems where !protected.contains(item.id) {
+            if selectedIds.insert(item.id).inserted {
+                selectedBytes += item.fileSize
+            }
+        }
+    }
+
+    private func performBatchCompressPhotos() {
+        let targets = cachedItems.filter { selectedIds.contains($0.id) && !$0.isVideo }
+        guard !targets.isEmpty else { return }
+        isCompressingPhotos = true
+        IdleTimerGuard.shared.beginKeepAwake()
+        photoCompressProgressText = "正在压缩 (0/\(targets.count))..."
+
+        Task {
+            let report = await PhotoImageCompressorService.shared.batchCompressPhotos(targets) { done, total in
+                Task { @MainActor in
+                    self.photoCompressProgressText = "HEIF 压缩 (\(done)/\(total))..."
+                }
+            }
+            await MainActor.run {
+                IdleTimerGuard.shared.endKeepAwake()
+                self.isCompressingPhotos = false
+                self.selectedIds.removeAll()
+                self.selectedBytes = 0
+                if report.compressedCount > 0 {
+                    StorageLedgerStore.shared.recordClean(
+                        moduleTitle: "相册照片 HEIF 批量压缩",
+                        deletedCount: report.compressedCount,
+                        freedBytes: report.savedBytes
+                    )
+                    viewModel.totalFreedBytesInSession += report.savedBytes
+                    viewModel.startScan()
+                }
+                resultAlertMessage = "成功压缩 \(report.compressedCount) 张大照片（跳过 \(report.skippedSmallOrProtectedCount) 张小图/白名单），原图已移入「最近删除」，预计净省 \(ByteFormatHelper.string(from: report.savedBytes))！"
             }
         }
     }
