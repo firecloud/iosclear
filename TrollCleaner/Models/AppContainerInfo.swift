@@ -12,6 +12,8 @@ enum KnownAppProfile: String, Codable, Hashable {
     case qq = "QQ 专清"
     case tim = "TIM 专清"
     case wechat = "微信专清"
+    case wecom = "企业微信专清"
+    case alipay = "支付宝专清"
     case douyin = "抖音专清"
     case bilibili = "B站专清"
     case xiaohongshu = "小红书专清"
@@ -21,9 +23,9 @@ enum KnownAppProfile: String, Codable, Hashable {
 
     var isSocialPriority: Bool {
         switch self {
-        case .qq, .tim, .wechat, .telegram, .weibo, .xiaohongshu, .douyin, .bilibili:
+        case .qq, .tim, .wechat, .wecom, .telegram, .weibo, .xiaohongshu, .douyin, .bilibili:
             return true
-        case .generic:
+        case .alipay, .generic:
             return false
         }
     }
@@ -38,6 +40,12 @@ enum KnownAppProfile: String, Codable, Hashable {
         }
         if lower == "com.tencent.xin" || lower.hasPrefix("com.tencent.xin.") {
             return .wechat
+        }
+        if lower == "com.tencent.ww" || lower.hasPrefix("com.tencent.ww.") {
+            return .wecom
+        }
+        if lower.contains("alipay.iphoneclient") {
+            return .alipay
         }
         if lower.contains("ss.iphone.ugc.aweme") || lower.contains("zhiliaoapp.musically") {
             return .douyin

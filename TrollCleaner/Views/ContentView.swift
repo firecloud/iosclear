@@ -19,7 +19,7 @@ struct ContentView: View {
                 onJumpToPhotoCleaner: { selectedTab = 2 }
             )
             .tabItem {
-                Label("存储体检", systemImage: "gauge.medium")
+                Label("存储体检", systemImage: "speedometer")
             }
             .tag(0)
 

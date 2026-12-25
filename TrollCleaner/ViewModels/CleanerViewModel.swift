@@ -39,13 +39,13 @@ final class CleanerViewModel: ObservableObject {
         let fm = FileManager.default
         if (try? fm.createDirectory(at: preferred, withIntermediateDirectories: true)) != nil,
            fm.isWritableFile(atPath: preferred.path) {
-            return preferred.appendingPathComponent("last_apps_snapshot.json")
+            return preferred.appendingPathComponent("last_apps_snapshot_v2.json")
         }
         let fallback = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         let dir = fallback.appendingPathComponent("TrollCleaner", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("last_apps_snapshot.json")
+        return dir.appendingPathComponent("last_apps_snapshot_v2.json")
     }()
 
     init() {

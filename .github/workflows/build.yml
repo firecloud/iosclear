@@ -121,8 +121,8 @@ jobs:
           mkdir -p dist Payload
           cp -R "$APP_PATH" Payload/
 
-          zip -qr "dist/TrollCleaner-v2.2.0-iOS15-TrollStore.tipa" Payload
-          cp "dist/TrollCleaner-v2.2.0-iOS15-TrollStore.tipa" "dist/TrollCleaner-v2.2.0-iOS15-TrollStore.ipa"
+          zip -qr "dist/TrollCleaner-v2.3.0-iOS15-TrollStore.tipa" Payload
+          cp "dist/TrollCleaner-v2.3.0-iOS15-TrollStore.tipa" "dist/TrollCleaner-v2.3.0-iOS15-TrollStore.ipa"
 
           rm -rf Payload
           ls -lh dist/
@@ -137,15 +137,15 @@ jobs:
             dist/*.ipa
           retention-days: 30
 
-      - name: Publish GitHub Release (v2.2.0)
+      - name: Publish GitHub Release (v2.3.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.2.0"
+          TAG="v2.3.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.tipa dist/*.ipa --clobber
           else
             gh release create "$TAG" dist/*.tipa dist/*.ipa \
-              --title "TrollCleaner v2.2.0 终极完全体 (iOS 15+ TrollStore)" \
-              --notes "v2.2.0 8 项终极体验升级：1. 全屏预览支持左右滑动连看 + 边看边勾选待删 + 删完自动切下一张；2. 微信/QQ 画廊与相册分类支持「按月份分组 + 单月一键全选」；3. 新增相册大视频多选「批量排队 HEVC 硬件压缩」+ 微信/QQ 聊天视频也能 HEVC 压缩存相册并删原缓存；4. 新增 SpaceSniffer 风格「硬盘空间透视图」彩色占比直抓空间黑洞；5. 目录浏览支持收藏高频路径为「常用清理捷径」首页一键清空；6. 勾选文件支持一键「批量存系统相册」或「原生打包标准 ZIP 导出备份」；7. 相册大图支持「HEIF 无损感批量压缩瘦身（保图省 60%~75%）」；8. 冷启动秒显上次缓存榜 + 设置页自定义各类清理阈值。"
+              --title "TrollCleaner v2.3.0 真机细节打磨版 (iOS 15+ TrollStore)" \
+              --notes "v2.3.0 针对真机截图反馈全面优化：1. 对齐外部快速扫描与内部深度扫描体积口径，彻底解决支付宝/B站/企业微信/东方财富/豆包等 App 外面看着几百 KB、点进去却有 1GB+ 的反差，并补充企业微信/支付宝识别；2. 全面新增实时清理进度条（实时滚动显示已清理件数/总件数、完成百分比与已释放空间，清理几万个文件心里更有底）；3. 修复底部「存储体检」Tab 图标在 iOS 15 上不可见的问题（gauge.medium 为 iOS 16+ 专属，替换为全系兼容的 speedometer）；4. 顺手修复「全部应用」列表右侧双箭头(> >)重复显示瑕疵。"
           fi

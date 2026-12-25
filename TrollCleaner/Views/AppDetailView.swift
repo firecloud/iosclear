@@ -29,6 +29,7 @@ final class AppDetailController: ObservableObject {
     @Published var scanResult: AppDeepScanResult?
     @Published var isScanning: Bool = false
     @Published var isCleaning: Bool = false
+    @Published var cleanProgress: CleanProgress?
     @Published var progressInfo = DeepScanProgress(
         scannedCount: 0,
         totalBytesFound: 0,
@@ -96,13 +97,19 @@ final class AppDetailController: ObservableObject {
     func executeClean(items: [CacheFileItem], app: AppContainerInfo, viewModel: CleanerViewModel, onFinished: @escaping (String) -> Void) {
         guard !items.isEmpty, !isCleaning else { return }
         isCleaning = true
+        cleanProgress = CleanProgress(processedCount: 0, totalCount: items.count, deletedCount: 0, freedBytes: 0)
         IdleTimerGuard.shared.beginKeepAwake()
 
         Task {
-            let report = await CleanerService.shared.deleteFiles(items)
+            let report = await CleanerService.shared.deleteFiles(items) { [weak self] prog in
+                Task { @MainActor in
+                    self?.cleanProgress = prog
+                }
+            }
             await MainActor.run {
                 IdleTimerGuard.shared.endKeepAwake()
                 self.isCleaning = false
+                self.cleanProgress = nil
 
                 // 先同步更新全局 ViewModel，再立即写回本控制器并递增 revision 触发全部子页面瞬间移除已删项
                 viewModel.recordCleanedFiles(for: app.bundleIdentifier, report: report)
@@ -200,6 +207,7 @@ struct AppDetailView: View {
                 FloatingCleanBar(
                     selection: controller.selection,
                     isCleaning: controller.isCleaning || isExportingBatch,
+                    cleanProgress: controller.cleanProgress,
                     exportStatusText: isExportingBatch ? exportProgressText : nil,
                     onBatchSaveToAlbum: { runBatchSaveToAlbum() },
                     onBatchExportZip: { runBatchExportZip() },
@@ -409,10 +417,11 @@ struct AppDetailView: View {
     }
 }
 
-/// 独立的底部悬浮清理栏（含批量导出/存相册菜单 + O(1) 增量计数 + 原生 .alert 确认）
+/// 独立的底部悬浮清理栏（含实时清理进度条 + 批量导出/存相册菜单 + O(1) 增量计数 + 原生 .alert 确认）
 struct FloatingCleanBar: View {
     @ObservedObject var selection: CacheSelectionStore
     let isCleaning: Bool
+    var cleanProgress: CleanProgress? = nil
     var exportStatusText: String? = nil
     var onBatchSaveToAlbum: (() -> Void)? = nil
     var onBatchExportZip: (() -> Void)? = nil
@@ -421,92 +430,114 @@ struct FloatingCleanBar: View {
     @State private var showCleanConfirm: Bool = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                if let expText = exportStatusText {
-                    HStack(spacing: 6) {
-                        ProgressView().scaleEffect(0.75)
-                        Text(expText)
-                            .font(.caption)
-                            .foregroundColor(.blue)
+        VStack(spacing: 8) {
+            // 清理进行中：展示醒目的实时进度条、已处理项数/总数与实时已释放体积
+            if let prog = cleanProgress, isCleaning {
+                VStack(spacing: 6) {
+                    HStack {
+                        HStack(spacing: 6) {
+                            ProgressView().scaleEffect(0.8)
+                            Text("正在清理 \(prog.processedCount) / \(prog.totalCount) 项 (\(Int(prog.fraction * 100))%)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundColor(.primary)
+                        }
+                        Spacer()
+                        Text("已释放 \(ByteFormatHelper.string(from: prog.freedBytes))")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundColor(.green)
                     }
-                } else if selection.isBatchUpdating {
-                    HStack(spacing: 6) {
-                        ProgressView().scaleEffect(0.75)
-                        Text("正在批量更新勾选...")
-                            .font(.caption)
-                            .foregroundColor(.accentColor)
-                    }
-                } else {
-                    Text(selection.selectedCount == 0 ? "请选择需要清理的缓存" : "已选 \(selection.selectedCount) 项")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    ProgressView(value: prog.fraction)
+                        .tint(.red)
                 }
-                Text(ByteFormatHelper.string(from: selection.selectedBytes))
-                    .font(.headline.weight(.bold))
-                    .foregroundColor(selection.selectedCount == 0 ? .secondary : .orange)
-            }
-
-            Spacer()
-
-            if selection.selectedCount > 0 && !selection.isBatchUpdating && !isCleaning {
-                if onBatchSaveToAlbum != nil || onBatchExportZip != nil {
-                    Menu {
-                        if let saveAction = onBatchSaveToAlbum {
-                            Button(action: saveAction) {
-                                Label("批量存到系统相册（图/视频）", systemImage: "square.and.arrow.down.on.square")
+            } else {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let expText = exportStatusText {
+                            HStack(spacing: 6) {
+                                ProgressView().scaleEffect(0.75)
+                                Text(expText)
+                                    .font(.caption)
+                                    .foregroundColor(.blue)
                             }
-                        }
-                        if let zipAction = onBatchExportZip {
-                            Button(action: zipAction) {
-                                Label("打包成 ZIP 导出备份", systemImage: "archivebox.fill")
+                        } else if selection.isBatchUpdating {
+                            HStack(spacing: 6) {
+                                ProgressView().scaleEffect(0.75)
+                                Text("正在批量更新勾选...")
+                                    .font(.caption)
+                                    .foregroundColor(.accentColor)
                             }
+                        } else {
+                            Text(selection.selectedCount == 0 ? "请选择需要清理的缓存" : "已选 \(selection.selectedCount) 项")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
                         }
-                        Divider()
-                        Button("清空勾选", role: .destructive) {
-                            selection.clearAll()
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "square.and.arrow.up")
-                            Text("备份")
-                        }
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 9)
-                        .background(Color.blue.opacity(0.15))
-                        .foregroundColor(.blue)
-                        .cornerRadius(10)
+                        Text(ByteFormatHelper.string(from: selection.selectedBytes))
+                            .font(.headline.weight(.bold))
+                            .foregroundColor(selection.selectedCount == 0 ? .secondary : .orange)
                     }
-                } else {
-                    Button("清空") {
-                        selection.clearAll()
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.secondary)
-                }
-            }
 
-            Button(action: {
-                guard selection.selectedCount > 0 && !isCleaning && !selection.isBatchUpdating else { return }
-                showCleanConfirm = true
-            }) {
-                HStack(spacing: 6) {
-                    if isCleaning {
-                        ProgressView().tint(.white).scaleEffect(0.8)
-                    } else {
-                        Image(systemName: "trash.fill")
+                    Spacer()
+
+                    if selection.selectedCount > 0 && !selection.isBatchUpdating && !isCleaning {
+                        if onBatchSaveToAlbum != nil || onBatchExportZip != nil {
+                            Menu {
+                                if let saveAction = onBatchSaveToAlbum {
+                                    Button(action: saveAction) {
+                                        Label("批量存到系统相册（图/视频）", systemImage: "square.and.arrow.down.on.square")
+                                    }
+                                }
+                                if let zipAction = onBatchExportZip {
+                                    Button(action: zipAction) {
+                                        Label("打包成 ZIP 导出备份", systemImage: "archivebox.fill")
+                                    }
+                                }
+                                Divider()
+                                Button("清空勾选", role: .destructive) {
+                                    selection.clearAll()
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "square.and.arrow.up")
+                                    Text("备份")
+                                }
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 9)
+                                .background(Color.blue.opacity(0.15))
+                                .foregroundColor(.blue)
+                                .cornerRadius(10)
+                            }
+                        } else {
+                            Button("清空") {
+                                selection.clearAll()
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(.secondary)
+                        }
                     }
-                    Text(isCleaning ? "处理中..." : "立即清理")
-                        .fontWeight(.semibold)
+
+                    Button(action: {
+                        guard selection.selectedCount > 0 && !isCleaning && !selection.isBatchUpdating else { return }
+                        showCleanConfirm = true
+                    }) {
+                        HStack(spacing: 6) {
+                            if isCleaning {
+                                ProgressView().tint(.white).scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "trash.fill")
+                            }
+                            Text(isCleaning ? "处理中..." : "立即清理")
+                                .fontWeight(.semibold)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .background(selection.selectedCount == 0 || isCleaning || selection.isBatchUpdating ? Color.gray : Color.red)
+                        .foregroundColor(.white)
+                        .cornerRadius(12)
+                    }
+                    .disabled(selection.selectedCount == 0 || isCleaning || selection.isBatchUpdating)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
-                .background(selection.selectedCount == 0 || isCleaning || selection.isBatchUpdating ? Color.gray : Color.red)
-                .foregroundColor(.white)
-                .cornerRadius(12)
             }
-            .disabled(selection.selectedCount == 0 || isCleaning || selection.isBatchUpdating)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -875,11 +906,12 @@ private struct CategoryDetailFileListView: View {
                 }
             }
 
-            // 在视频/图片选择子页底部直接内置「立即清理」栏，选完即可当场删除，无需再返回上一级！
+            // 在视频/图片选择子页底部直接内置「立即清理」栏（含实时进度条）
             if category != .protectedData {
                 FloatingCleanBar(
                     selection: selection,
                     isCleaning: controller.isCleaning,
+                    cleanProgress: controller.cleanProgress,
                     onConfirmClean: {
                         controller.cleanCurrentSelection(app: app, viewModel: viewModel) { msg in
                             localCleanAlertMessage = msg

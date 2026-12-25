@@ -43,7 +43,7 @@ struct AppListView: View {
                     Section(header: Text("共 \(filteredApps.count) 个应用 · 点击进入查看图片视频与详细缓存")) {
                         ForEach(filteredApps) { app in
                             NavigationLink(destination: AppDetailView(app: app)) {
-                                AppRowItemView(app: app)
+                                AppRowItemView(app: app, showChevron: false)
                                     .padding(.vertical, 2)
                             }
                         }

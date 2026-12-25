@@ -35,6 +35,7 @@ struct BigFileAndSystemRadarView: View {
 
     @State private var previewItem: CacheFileItem?
     @State private var isCleaning: Bool = false
+    @State private var cleanProgress: CleanProgress?
     @State private var alertMessage: String?
 
     var body: some View {
@@ -97,6 +98,7 @@ struct BigFileAndSystemRadarView: View {
                 RadarFloatingCleanBar(
                     selection: selection,
                     isCleaning: isCleaning,
+                    cleanProgress: cleanProgress,
                     onConfirmClean: { performClean(res: res) }
                 )
             } else {
@@ -239,10 +241,18 @@ struct BigFileAndSystemRadarView: View {
     private func deleteItems(_ items: [CacheFileItem]) {
         guard !items.isEmpty else { return }
         isCleaning = true
+        cleanProgress = CleanProgress(processedCount: 0, totalCount: items.count, deletedCount: 0, freedBytes: 0)
+        IdleTimerGuard.shared.beginKeepAwake()
         Task {
-            let report = await CleanerService.shared.deleteFiles(items)
+            let report = await CleanerService.shared.deleteFiles(items) { prog in
+                Task { @MainActor in
+                    self.cleanProgress = prog
+                }
+            }
             await MainActor.run {
+                IdleTimerGuard.shared.endKeepAwake()
                 isCleaning = false
+                cleanProgress = nil
                 if let old = result {
                     let remBig = old.bigFiles.filter { !report.deletedPaths.contains($0.file.path) }
                     let remSys = old.systemJunkGroups.map { g in
@@ -388,46 +398,63 @@ private struct RadarFileRowWrapper: View {
 private struct RadarFloatingCleanBar: View {
     @ObservedObject var selection: CacheSelectionStore
     let isCleaning: Bool
+    var cleanProgress: CleanProgress? = nil
     let onConfirmClean: () -> Void
 
     @State private var showConfirm: Bool = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(selection.selectedCount == 0 ? "勾选大文件或系统垃圾清理" : "已选 \(selection.selectedCount) 项")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Text(ByteFormatHelper.string(from: selection.selectedBytes))
-                    .font(.headline.weight(.bold))
-                    .foregroundColor(selection.selectedCount == 0 ? .secondary : .orange)
-            }
-
-            Spacer()
-
-            if selection.selectedCount > 0 {
-                Button("清空") { selection.clearAll() }
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            Button(action: { showConfirm = true }) {
-                HStack(spacing: 6) {
-                    if isCleaning {
-                        ProgressView().tint(.white).scaleEffect(0.8)
-                    } else {
-                        Image(systemName: "trash.fill")
+        VStack(spacing: 8) {
+            if let prog = cleanProgress, isCleaning {
+                VStack(spacing: 6) {
+                    HStack {
+                        HStack(spacing: 6) {
+                            ProgressView().scaleEffect(0.8)
+                            Text("正在清理 \(prog.processedCount) / \(prog.totalCount) 项 (\(Int(prog.fraction * 100))%)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        Spacer()
+                        Text("已释放 \(ByteFormatHelper.string(from: prog.freedBytes))")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundColor(.green)
                     }
-                    Text(isCleaning ? "清理中..." : "立即释放")
-                        .fontWeight(.semibold)
+                    ProgressView(value: prog.fraction)
+                        .tint(.red)
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 11)
-                .background(selection.selectedCount == 0 || isCleaning ? Color.gray : Color.red)
-                .foregroundColor(.white)
-                .cornerRadius(12)
+            } else {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(selection.selectedCount == 0 ? "勾选大文件或系统垃圾清理" : "已选 \(selection.selectedCount) 项")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(ByteFormatHelper.string(from: selection.selectedBytes))
+                            .font(.headline.weight(.bold))
+                            .foregroundColor(selection.selectedCount == 0 ? .secondary : .orange)
+                    }
+
+                    Spacer()
+
+                    if selection.selectedCount > 0 {
+                        Button("清空") { selection.clearAll() }
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    Button(action: { showConfirm = true }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "trash.fill")
+                            Text("立即释放")
+                                .fontWeight(.semibold)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 11)
+                        .background(selection.selectedCount == 0 || isCleaning ? Color.gray : Color.red)
+                        .foregroundColor(.white)
+                        .cornerRadius(12)
+                    }
+                    .disabled(selection.selectedCount == 0 || isCleaning)
+                }
             }
-            .disabled(selection.selectedCount == 0 || isCleaning)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

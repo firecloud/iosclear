@@ -459,6 +459,7 @@ struct DashboardView: View {
 /// 通用的单个应用列表行视图
 struct AppRowItemView: View {
     let app: AppContainerInfo
+    var showChevron: Bool = true
 
     var body: some View {
         HStack(spacing: 12) {
@@ -500,9 +501,11 @@ struct AppRowItemView: View {
                     .foregroundColor(.secondary)
             }
 
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(Color(.tertiaryLabel))
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Color(.tertiaryLabel))
+            }
         }
     }
 

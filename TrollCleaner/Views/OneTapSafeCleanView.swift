@@ -22,6 +22,7 @@ struct OneTapSafeCleanView: View {
     @State private var selectedBundleIds: Set<String> = []
     @State private var showConfirmAlert: Bool = false
     @State private var isCleaning: Bool = false
+    @State private var cleanProgress: CleanProgress?
     @State private var cleanReportMessage: String?
 
     private var selectedBundles: [AppSafeJunkBundle] {
@@ -195,33 +196,49 @@ struct OneTapSafeCleanView: View {
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("已选 \(selectedBundles.count) 项 · \(selectedTotalFiles) 个文件")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Text(ByteFormatHelper.string(from: selectedTotalBytes))
-                    .font(.headline.weight(.bold))
-                    .foregroundColor(.green)
-            }
-            Spacer()
-            Button(action: { showConfirmAlert = true }) {
-                HStack(spacing: 6) {
-                    if isCleaning {
-                        ProgressView().tint(.white).scaleEffect(0.8)
-                    } else {
-                        Image(systemName: "sparkles")
+        VStack(spacing: 8) {
+            if let prog = cleanProgress, isCleaning {
+                VStack(spacing: 6) {
+                    HStack {
+                        HStack(spacing: 6) {
+                            ProgressView().scaleEffect(0.8)
+                            Text("正在瘦身 \(prog.processedCount) / \(prog.totalCount) 项 (\(Int(prog.fraction * 100))%)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        Spacer()
+                        Text("已释放 \(ByteFormatHelper.string(from: prog.freedBytes))")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundColor(.green)
                     }
-                    Text(isCleaning ? "瘦身中..." : "一键安全瘦身")
-                        .fontWeight(.semibold)
+                    ProgressView(value: prog.fraction)
+                        .tint(.green)
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 11)
-                .background(selectedBundles.isEmpty || isCleaning ? Color.gray : Color.green)
-                .foregroundColor(.white)
-                .cornerRadius(12)
+            } else {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("已选 \(selectedBundles.count) 项 · \(selectedTotalFiles) 个文件")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(ByteFormatHelper.string(from: selectedTotalBytes))
+                            .font(.headline.weight(.bold))
+                            .foregroundColor(.green)
+                    }
+                    Spacer()
+                    Button(action: { showConfirmAlert = true }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                            Text("一键安全瘦身")
+                                .fontWeight(.semibold)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 11)
+                        .background(selectedBundles.isEmpty || isCleaning ? Color.gray : Color.green)
+                        .foregroundColor(.white)
+                        .cornerRadius(12)
+                    }
+                    .disabled(selectedBundles.isEmpty || isCleaning)
+                }
             }
-            .disabled(selectedBundles.isEmpty || isCleaning)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -253,11 +270,19 @@ struct OneTapSafeCleanView: View {
         let targets = selectedBundles.flatMap { $0.items }
         guard !targets.isEmpty else { return }
         isCleaning = true
+        cleanProgress = CleanProgress(processedCount: 0, totalCount: targets.count, deletedCount: 0, freedBytes: 0)
+        IdleTimerGuard.shared.beginKeepAwake()
 
         Task {
-            let report = await CleanerService.shared.deleteFiles(targets)
+            let report = await CleanerService.shared.deleteFiles(targets) { prog in
+                Task { @MainActor in
+                    self.cleanProgress = prog
+                }
+            }
             await MainActor.run {
+                IdleTimerGuard.shared.endKeepAwake()
                 self.isCleaning = false
+                self.cleanProgress = nil
                 viewModel.totalFreedInSession += report.freedBytes
                 viewModel.removePathsAcrossAllDeepCaches(report.deletedPaths)
                 viewModel.refreshEnvironment()

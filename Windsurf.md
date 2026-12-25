@@ -123,3 +123,14 @@
 
 ### 修复 v2.2.0 唯一编译错误
 - 修复 `PhotoImageCompressorService.swift` 中 `targetType` / `resultUTI` 不可变常量在 fallback 分支二次赋值的报错，并重新推送触发 `v2.2.0` 编译打包。
+
+### v2.2.0 编译验收与成品交付
+- GitHub Actions Run `51743801589`（commit `6e1f588`）全步骤成功通过并发布 `v2.2.0` Release。
+- 已拉取 `TrollCleaner-v2.2.0-iOS15-TrollStore.tipa` 与 `TrollCleaner-v2.2.0-iOS15-TrollStore.ipa`（1,976,269 字节，SHA-256: `862A5FF9735736007C86A9C248B0646882ED5BB1FBF68FAF35A98260CB16E69B`）到本地 `dist/` 目录。
+
+### v2.3.0 真机截图反馈全面修复与体验打磨
+- **对齐内外体积统计口径**：改造 `AppDiscoveryService.swift` 快速估算逻辑与 `AppRuleEngine` 保护区口径一致（排除 `Preferences` 与核心数据库，其余全容器媒体与缓存统一计入可清理预估），彻底解决支付宝/B站/企业微信/东方财富/豆包等 App 外部显示几百 KB、点进去却有 1GB+ 的巨大差异；同步将快照文件升级为 `last_apps_snapshot_v2.json` 以便覆盖安装后立即按新口径刷新。
+- **新增实时清理进度条**：`CleanerService.swift` 新增 `CleanProgress` 节流回调，在 `FloatingCleanBar`（应用详情页及视频/图片选择子页）、`OneTapSafeCleanView` 与 `BigFileAndSystemRadarView` 清理时实时显示进度条、已删项数/总项数、完成百分比与已释放空间。
+- **修复 iOS 15 底部「存储体检」Tab 图标不可见**：将 iOS 16+ 专属图标 `gauge.medium` 替换为全系兼容的 `speedometer`。
+- **消除「全部应用」列表右侧双箭头 (`> >`)**：`AppRowItemView` 新增 `showChevron` 参数，`AppListView` 传 `false` 避免与 `NavigationLink` 自带披露指示器重复。
+- 版本号升级至 `v2.3.0` 并推送自动编译打包。

@@ -180,24 +180,46 @@ final class AppDiscoveryService {
             }
 
             let rel = fullPath.hasPrefix(rootPrefix) ? String(fullPath.dropFirst(rootPrefix.count)).lowercased() : ""
+            let fileName = fileURL.lastPathComponent.lowercased()
 
-            if rel.hasPrefix("library/caches/") || rel.hasPrefix("tmp/") ||
-                rel.hasPrefix("library/webkit/") || rel.hasPrefix("library/splashboard/") {
+            // 与内部深度扫描 (AppRuleEngine) 口径完全对齐：
+            // 排除 Library/Preferences 与核心数据库/登录配置文件，其余全容器媒体与缓存均准确计入可清理预估，
+            // 彻底解决支付宝/B站/企业微信/东方财富/豆包等 App 外部显示几百 KB、点进去却有 1GB+ 的反差！
+            if !Self.isQuickProtectedCoreFile(lowerRelPath: rel, lowerFileName: fileName, profile: profile) {
                 quickCache += size
-            } else if profile == .qq || profile == .tim || profile == .wechat {
-                if rel.contains("/pic/") || rel.contains("/image") || rel.contains("/video") ||
-                    rel.contains("/shortvideo") || rel.contains("/img/") || rel.contains("/sns/") ||
-                    rel.contains("/filerecv/") || rel.contains("/opendata/") || rel.contains("/emoji") ||
-                    rel.contains("/avatar") || rel.contains("/finder/") || rel.contains("/ptt/") {
-                    quickCache += size
-                }
-            } else if profile == .telegram {
-                if rel.contains("telegram-data") || rel.contains("postbox/media") || rel.contains("cache") {
-                    quickCache += size
-                }
             }
         }
 
         return (total, quickCache)
+    }
+
+    /// 极速口径保护判定（与 AppRuleEngine.isCoreProtectedFile 保持一致，不读文件魔数保证扫描极快）
+    private static func isQuickProtectedCoreFile(lowerRelPath: String, lowerFileName: String, profile: KnownAppProfile) -> Bool {
+        if lowerRelPath.hasPrefix("library/preferences/") {
+            return true
+        }
+        if lowerFileName == ".com.apple.mobile_container_manager.metadata.plist" || lowerFileName == ".ds_store" {
+            return true
+        }
+
+        let inDispensableCache = lowerRelPath.hasPrefix("library/caches/") || lowerRelPath.hasPrefix("tmp/")
+        if inDispensableCache {
+            return false
+        }
+
+        let ext = (lowerFileName as NSString).pathExtension
+        let dbExts: Set<String> = ["db", "sqlite", "sqlite3", "db-wal", "db-shm", "sqlite-wal", "sqlite-shm", "realm", "ldb", "sst"]
+        if dbExts.contains(ext) || lowerFileName.hasSuffix(".sqlite-wal") || lowerFileName.hasSuffix(".sqlite-shm") {
+            return true
+        }
+
+        if profile == .qq || profile == .tim {
+            let keys = ["qq.db", "nt_msg", "fts", "account", "login", "wtlogin", "keychain", "mmkv", "guid"]
+            if keys.contains(where: { lowerFileName.contains($0) }) { return true }
+        } else if profile == .wechat || profile == .wecom {
+            let keys = ["mm.sqlite", "wcdb", "mmkv", "logininfo", "session", "contact.db", "fts"]
+            if keys.contains(where: { lowerFileName.contains($0) }) { return true }
+        }
+        return false
     }
 }

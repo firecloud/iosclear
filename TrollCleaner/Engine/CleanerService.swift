@@ -24,6 +24,19 @@ struct DeviceStorageSnapshot {
     }
 }
 
+/// 实时清理进度快照（用于展示删除百分比进度条与实时已释放体积）
+struct CleanProgress {
+    let processedCount: Int
+    let totalCount: Int
+    let deletedCount: Int
+    let freedBytes: Int64
+
+    var fraction: Double {
+        guard totalCount > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(processedCount) / Double(totalCount)))
+    }
+}
+
 /// 批量清理结果报告
 struct CleanExecutionReport {
     let deletedPaths: Set<String>
@@ -58,9 +71,13 @@ final class CleanerService {
         return DeviceStorageSnapshot(totalCapacity: 0, availableCapacity: 0)
     }
 
-    /// 异步执行安全文件删除（批量无锁查白名单 + 删后自动安全回收空缓存子目录）
-    func deleteFiles(_ items: [CacheFileItem]) async -> CleanExecutionReport {
+    /// 异步执行安全文件删除（批量无锁查白名单 + 实时进度条回调 + 删后自动安全回收空缓存子目录）
+    func deleteFiles(
+        _ items: [CacheFileItem],
+        onProgress: (@Sendable (CleanProgress) -> Void)? = nil
+    ) async -> CleanExecutionReport {
         let protectedSnapshot = WhitelistStore.shared.protectedIdsSnapshot()
+        let total = items.count
         return await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             var deletedPaths = Set<String>()
@@ -69,30 +86,46 @@ final class CleanerService {
             var skippedProtected = 0
             var failedCount = 0
             var firstError: String?
+            var lastReportTime = CFAbsoluteTimeGetCurrent()
 
-            for item in items {
+            onProgress?(CleanProgress(processedCount: 0, totalCount: total, deletedCount: 0, freedBytes: 0))
+
+            for (index, item) in items.enumerated() {
                 // 硬性安全防护：核心数据库/配置文件 及 用户保护白名单绝不允许删除
                 guard item.isDeletable, !protectedSnapshot.contains(item.path) else {
                     skippedProtected += 1
                     continue
                 }
-                guard fm.fileExists(atPath: item.path) else {
+                if !fm.fileExists(atPath: item.path) {
                     deletedPaths.insert(item.path)
-                    continue
+                } else {
+                    do {
+                        try fm.removeItem(atPath: item.path)
+                        deletedPaths.insert(item.path)
+                        freedBytes += item.size
+                        let parent = (item.path as NSString).deletingLastPathComponent
+                        if !parent.isEmpty {
+                            touchedParentDirs.insert(parent)
+                        }
+                    } catch {
+                        failedCount += 1
+                        if firstError == nil {
+                            firstError = error.localizedDescription
+                        }
+                    }
                 }
 
-                do {
-                    try fm.removeItem(atPath: item.path)
-                    deletedPaths.insert(item.path)
-                    freedBytes += item.size
-                    let parent = (item.path as NSString).deletingLastPathComponent
-                    if !parent.isEmpty {
-                        touchedParentDirs.insert(parent)
-                    }
-                } catch {
-                    failedCount += 1
-                    if firstError == nil {
-                        firstError = error.localizedDescription
+                // 每 100ms 节流回调一次进度，兼顾丝滑进度条与极速删除性能
+                if let cb = onProgress {
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if now - lastReportTime >= 0.10 || index == total - 1 {
+                        lastReportTime = now
+                        cb(CleanProgress(
+                            processedCount: index + 1,
+                            totalCount: total,
+                            deletedCount: deletedPaths.count,
+                            freedBytes: freedBytes
+                        ))
                     }
                 }
             }
