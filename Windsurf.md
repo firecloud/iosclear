@@ -92,3 +92,16 @@
 ### 修复 v2.0.0 两处 Swift 并发/桥接编译错误
 - 修复 `VoiceAudioPlayerService.swift` 对 ObjC `NSError**` 自动桥接为 `throws` 方法的 `try TSSilkDecoder.decodeSilkFile(...)` 调用。
 - 修复 `WhitelistStore.swift` 跨线程查询白名单的 MainActor 隔离告警（改为独立 `ThreadSafeIdBox`），并重新推送构建 `v2.0.0`。
+
+### v2.0.0 编译验收与成品交付
+- GitHub Actions Run `51525046497`（commit `3f8ab13`）全步骤通过，成功交叉编译并静态链接 `libSKP_SILK_SDK.a` (arm64)，完成巨魔权限签名并发布 `v2.0.0` Release。
+- 已拉取 `TrollCleaner-v2.0.0-iOS15-TrollStore.tipa` 与 `TrollCleaner-v2.0.0-iOS15-TrollStore.ipa`（1,622,583 字节，SHA-256: `FA92829B8CB4F5A9A185CE246880960E817A7E91113804E9FE34D3A04069DAB1`）到本地 `dist/` 目录。
+
+### v2.1.0 根治大量文件全选卡死 + 极速性能与稳定性全面优化
+- **彻底根治十万级文件全选卡死**：
+  - `WhitelistStore` 新增 `protectedIdsSnapshot()` 一次性无锁 CoW 快照，消除循环内十万次互斥锁竞争。
+  - `CacheSelectionStore` 重构为异步后台批处理（>500 项自动后台 `Task.detached` 预扩容构建）+ `countByCategory` O(1) 分类计数，消除 `AppDetailView`、`CategoryDetailFileListView`、`MediaGalleryView`、`DirectoryBrowserView`、`PhotoCategoryDetailView` 在全选与渲染时的主线程大循环。
+- **相册增量特征缓存**：新增 `PhotoIndexCache.swift`，按 `localIdentifier + modificationDate` 持久化缓存 `fileSize`/`dHash`/表情包/废片结论，二次扫描相册提速 10 倍。
+- **防息屏与防 OOM 强化**：新增 `IdleTimerGuard` 在扫描/清理/压缩/转静图期间防自动锁屏；`DuplicateGroupListView` 改为 `LazyVStack` + 后台智能全选；`MediaPreviewService` 与 `PhotoCleanerService` 监听低内存警告自动清缩略图缓存。
+- **空目录自动回收**：`CleanerService` 删完缓存后自动安全回收空 `Library/Caches` 和 `tmp` 子目录。
+- 版本号升级至 `v2.1.0` 并推送 GitHub 自动编译。

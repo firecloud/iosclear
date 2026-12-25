@@ -31,6 +31,7 @@ struct PhotoCategoryDetailView: View {
     @State private var previewItem: PhotoAssetItem?
     @State private var displayLimit: Int = 240
     @State private var isDeleting: Bool = false
+    @State private var isBatchSelecting: Bool = false
     @State private var isConvertingLive: Bool = false
     @State private var convertProgressText: String = ""
     @State private var showConvertLiveConfirm: Bool = false
@@ -353,8 +354,8 @@ struct PhotoCategoryDetailView: View {
     }
 
     private var isAllSelected: Bool {
-        let deletables = cachedItems.filter { !whitelist.isProtected($0.id) }
-        return !deletables.isEmpty && selectedIds.count >= deletables.count
+        guard !cachedItems.isEmpty, selectedIds.count > 0 else { return false }
+        return selectedIds.count >= cachedItems.count
     }
 
     private func toggleSelect(_ item: PhotoAssetItem) {
@@ -370,14 +371,47 @@ struct PhotoCategoryDetailView: View {
     }
 
     private func toggleSelectAll() {
+        guard !isBatchSelecting else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if isAllSelected {
             selectedIds.removeAll()
             selectedBytes = 0
-        } else {
-            let allowed = cachedItems.filter { !whitelist.isProtected($0.id) }
-            selectedIds = Set(allowed.map { $0.id })
-            selectedBytes = allowed.reduce(0) { $0 + $1.fileSize }
+            return
+        }
+
+        let items = cachedItems
+        let protected = WhitelistStore.shared.protectedIdsSnapshot()
+        if items.count <= 500 {
+            var newIds = Set<String>()
+            newIds.reserveCapacity(items.count)
+            var bytes: Int64 = 0
+            for item in items where !protected.contains(item.id) {
+                newIds.insert(item.id)
+                bytes += item.fileSize
+            }
+            selectedIds = newIds
+            selectedBytes = bytes
+            return
+        }
+
+        // 大相册全选切后台线程无锁构建，主线程 0 毫秒卡顿
+        isBatchSelecting = true
+        Task {
+            let (newIds, bytes) = await Task.detached(priority: .userInitiated) {
+                var set = Set<String>()
+                set.reserveCapacity(items.count)
+                var sum: Int64 = 0
+                for item in items where !protected.contains(item.id) {
+                    set.insert(item.id)
+                    sum += item.fileSize
+                }
+                return (set, sum)
+            }.value
+            await MainActor.run {
+                self.selectedIds = newIds
+                self.selectedBytes = bytes
+                self.isBatchSelecting = false
+            }
         }
     }
 
@@ -385,6 +419,7 @@ struct PhotoCategoryDetailView: View {
         let targets = cachedItems.filter { selectedIds.contains($0.id) && $0.isLivePhoto }
         guard !targets.isEmpty else { return }
         isConvertingLive = true
+        IdleTimerGuard.shared.beginKeepAwake()
         convertProgressText = "正在转换 (0/\(targets.count))..."
 
         Task {
@@ -394,6 +429,7 @@ struct PhotoCategoryDetailView: View {
                 }
             }
             await MainActor.run {
+                IdleTimerGuard.shared.endKeepAwake()
                 self.isConvertingLive = false
                 self.selectedIds.removeAll()
                 self.selectedBytes = 0

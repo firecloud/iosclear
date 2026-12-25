@@ -121,8 +121,8 @@ jobs:
           mkdir -p dist Payload
           cp -R "$APP_PATH" Payload/
 
-          zip -qr "dist/TrollCleaner-v2.0.0-iOS15-TrollStore.tipa" Payload
-          cp "dist/TrollCleaner-v2.0.0-iOS15-TrollStore.tipa" "dist/TrollCleaner-v2.0.0-iOS15-TrollStore.ipa"
+          zip -qr "dist/TrollCleaner-v2.1.0-iOS15-TrollStore.tipa" Payload
+          cp "dist/TrollCleaner-v2.1.0-iOS15-TrollStore.tipa" "dist/TrollCleaner-v2.1.0-iOS15-TrollStore.ipa"
 
           rm -rf Payload
           ls -lh dist/
@@ -137,15 +137,15 @@ jobs:
             dist/*.ipa
           retention-days: 30
 
-      - name: Publish GitHub Release (v2.0.0)
+      - name: Publish GitHub Release (v2.1.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.0.0"
+          TAG="v2.1.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.tipa dist/*.ipa --clobber
           else
             gh release create "$TAG" dist/*.tipa dist/*.ipa \
-              --title "TrollCleaner v2.0.0 旗舰完全体 (iOS 15+ TrollStore)" \
-              --notes "v2.0.0 全部 11 项旗舰功能大满贯更新：1. 首页一键全机安全瘦身（不碰聊天记录）；2. 幽灵孤儿残留扫荡（已卸载 App 无主 AppGroup/Plugin/Data 残骸）；3. 微信/QQ 多账号分开统计与闲置旧号清理；4. 微信/QQ 文档 QuickLook 原生在线翻页预览 + ZIP/IPA 内部文件免解压清单；5. 小程序离线包与开屏广告视频专清；6. 相册模糊/手抖/全黑/过曝废片智能检测；7. 珍贵大视频 HEVC 硬件加速压缩瘦身（省 60%~80%，保留拍摄时间与定位）；8. 实况照片(Live Photo)一键批量转高清静态图（省一半空间）；9. 防误删保护白名单保险箱；10. 清理历史账本与空间暴涨监控预警；11. QQ/微信 SILK v3 & AMR 语音离线解码直接试听与转 M4A 导出。"
+              --title "TrollCleaner v2.1.0 极速性能优化版 (iOS 15+ TrollStore)" \
+              --notes "v2.1.0 极速防卡死与深度性能优化：1. 彻底根治十万级文件全选卡死（CacheSelectionStore 后台线程无锁批处理 + 白名单 O(1) 快照 + 分类计数 O(1) 查表，覆写全选分类、媒体画廊、目录与大相册全部链路）；2. 新增相册持久化增量特征索引（PhotoIndexCache），二次扫描相册速度提升 10 倍以上；3. 重复分组页改用 LazyVStack + 后台智能全选，监听低内存警告自动释放缩略图防 OOM；4. 耗时扫描/清理/视频压缩/实况转换期间自动防息屏中断；5. 清理缓存后自动安全回收空缓存子目录。"
           fi

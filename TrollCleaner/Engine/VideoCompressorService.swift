@@ -75,6 +75,7 @@ final class VideoCompressorController: ObservableObject {
     func startCompression(for item: PhotoAssetItem, preset: VideoCompressionPreset) {
         cancel()
         isCompressing = true
+        IdleTimerGuard.shared.beginKeepAwake()
         progress = 0.02
         statusText = "正在读取原视频轨道..."
         errorMessage = nil
@@ -124,6 +125,7 @@ final class VideoCompressorController: ObservableObject {
             }
 
             stopProgressPolling()
+            IdleTimerGuard.shared.endKeepAwake()
             self.isCompressing = false
 
             if session.status == .completed {
@@ -188,6 +190,9 @@ final class VideoCompressorController: ObservableObject {
 
     func cancel() {
         stopProgressPolling()
+        if isCompressing {
+            IdleTimerGuard.shared.endKeepAwake()
+        }
         exportSession?.cancelExport()
         exportSession = nil
         isCompressing = false

@@ -50,10 +50,17 @@ final class MediaPreviewService {
     }()
 
     private init() {
-        thumbnailCache.countLimit = 600
-        thumbnailCache.totalCostLimit = 90 * 1024 * 1024
+        thumbnailCache.countLimit = 500
+        thumbnailCache.totalCostLimit = 70 * 1024 * 1024
         durationCache.countLimit = 1500
         ensureTempDirsExist()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.thumbnailCache.removeAllObjects()
+        }
     }
 
     private func ensureTempDirsExist() {

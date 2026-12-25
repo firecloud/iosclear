@@ -79,13 +79,20 @@ struct SettingsAndInfoView: View {
                     }) {
                         Label("清理本工具临时预览缓存", systemImage: "trash.slash")
                     }
+
+                    Button(action: {
+                        PhotoIndexCache.shared.clearAll()
+                        toastMessage = "已重置相册增量特征索引，下次扫描将全量重建"
+                    }) {
+                        Label("重置相册增量索引缓存", systemImage: "arrow.counterclockwise")
+                    }
                 }
 
                 Section(header: Text("关于巨魔清道夫")) {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("2.0.0 (iOS 15+ TrollStore 旗舰版)")
+                        Text("2.1.0 (iOS 15+ TrollStore 极速版)")
                             .foregroundColor(.secondary)
                     }
                     HStack {

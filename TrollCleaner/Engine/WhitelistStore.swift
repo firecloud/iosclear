@@ -30,6 +30,13 @@ private final class ThreadSafeIdBox: @unchecked Sendable {
         return ids.contains(id)
     }
 
+    /// 一次性 O(1) Copy-on-Write 获取无锁只读快照，避免十万文件批处理循环加锁十万次导致卡死
+    func snapshot() -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        return ids
+    }
+
     func replace(with newIds: Set<String>) {
         lock.lock()
         ids = newIds
@@ -66,6 +73,11 @@ final class WhitelistStore: ObservableObject {
     /// 线程安全查询某路径或相册 ID 是否受白名单保护（任意线程可调用）
     nonisolated func isProtected(_ id: String) -> Bool {
         safeBox.contains(id)
+    }
+
+    /// 一次性获取白名单集合快照（用于批量全选过滤，避免循环中重复加锁）
+    nonisolated func protectedIdsSnapshot() -> Set<String> {
+        safeBox.snapshot()
     }
 
     /// 将缓存文件加入或移出保护白名单

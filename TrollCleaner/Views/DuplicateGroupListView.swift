@@ -15,6 +15,7 @@ struct DuplicateGroupListView: View {
     @ObservedObject var viewModel: PhotoCleanerViewModel
 
     @State private var selectedIds: Set<String> = []
+    @State private var selectedBytes: Int64 = 0
     @State private var previewItem: PhotoAssetItem?
     @State private var isDeleting: Bool = false
     @State private var resultAlertMessage: String?
@@ -24,22 +25,14 @@ struct DuplicateGroupListView: View {
         return isVideoMode ? snap.duplicateVideoGroups : snap.duplicateImageGroups
     }
 
-    private var allItemsLookup: [String: PhotoAssetItem] {
+    private func resolveSelectedItems() -> [PhotoAssetItem] {
         var map: [String: PhotoAssetItem] = [:]
         for g in groups {
-            for item in g.items {
+            for item in g.items where selectedIds.contains(item.id) {
                 map[item.id] = item
             }
         }
-        return map
-    }
-
-    private var selectedItems: [PhotoAssetItem] {
-        selectedIds.compactMap { allItemsLookup[$0] }
-    }
-
-    private var selectedBytes: Int64 {
-        selectedItems.reduce(0) { $0 + $1.fileSize }
+        return Array(map.values)
     }
 
     var body: some View {
@@ -61,7 +54,7 @@ struct DuplicateGroupListView: View {
                 .background(Color(.systemGroupedBackground).ignoresSafeArea())
             } else {
                 ScrollView {
-                    VStack(spacing: 14) {
+                    LazyVStack(spacing: 14) {
                         // 顶部智能选择横幅
                         smartSelectBanner
 
@@ -161,11 +154,16 @@ struct DuplicateGroupListView: View {
                 Spacer()
 
                 Button("保留最佳") {
+                    let protected = WhitelistStore.shared.protectedIdsSnapshot()
                     for item in group.items {
-                        if item.id == group.recommendedKeepId {
-                            selectedIds.remove(item.id)
+                        if item.id == group.recommendedKeepId || protected.contains(item.id) {
+                            if selectedIds.remove(item.id) != nil {
+                                selectedBytes = max(0, selectedBytes - item.fileSize)
+                            }
                         } else {
-                            selectedIds.insert(item.id)
+                            if selectedIds.insert(item.id).inserted {
+                                selectedBytes += item.fileSize
+                            }
                         }
                     }
                 }
@@ -266,23 +264,26 @@ struct DuplicateGroupListView: View {
     private var bottomCleanBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(selectedItems.isEmpty ? "请勾选多余副本" : "待删 \(selectedItems.count) 个副本")
+                Text(selectedIds.isEmpty ? "请勾选多余副本" : "待删 \(selectedIds.count) 个副本")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Text(ByteFormatHelper.string(from: selectedBytes))
                     .font(.headline.weight(.bold))
-                    .foregroundColor(selectedItems.isEmpty ? .secondary : .orange)
+                    .foregroundColor(selectedIds.isEmpty ? .secondary : .orange)
             }
 
             Spacer()
 
             if !selectedIds.isEmpty {
-                Button("清空") { selectedIds.removeAll() }
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                Button("清空") {
+                    selectedIds.removeAll()
+                    selectedBytes = 0
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
             }
 
-            Button(action: { performDelete(items: selectedItems) }) {
+            Button(action: { performDelete(items: resolveSelectedItems()) }) {
                 HStack(spacing: 6) {
                     if isDeleting {
                         ProgressView().tint(.white).scaleEffect(0.8)
@@ -294,11 +295,11 @@ struct DuplicateGroupListView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 11)
-                .background(selectedItems.isEmpty || isDeleting ? Color.gray : Color.red)
+                .background(selectedIds.isEmpty || isDeleting ? Color.gray : Color.red)
                 .foregroundColor(.white)
                 .cornerRadius(12)
             }
-            .disabled(selectedItems.isEmpty || isDeleting)
+            .disabled(selectedIds.isEmpty || isDeleting)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -307,18 +308,35 @@ struct DuplicateGroupListView: View {
     }
 
     private func toggleSelect(_ item: PhotoAssetItem) {
+        guard !WhitelistStore.shared.isProtected(item.id) else { return }
         if selectedIds.contains(item.id) {
             selectedIds.remove(item.id)
+            selectedBytes = max(0, selectedBytes - item.fileSize)
         } else {
             selectedIds.insert(item.id)
+            selectedBytes += item.fileSize
         }
     }
 
     private func smartSelectAllRedundant() {
-        selectedIds.removeAll()
-        for group in groups {
-            for redundant in group.redundantItems {
-                selectedIds.insert(redundant.id)
+        let protected = WhitelistStore.shared.protectedIdsSnapshot()
+        let currentGroups = groups
+        Task {
+            let (newIds, newBytes) = await Task.detached(priority: .userInitiated) {
+                var ids = Set<String>()
+                var bytes: Int64 = 0
+                for group in currentGroups {
+                    for redundant in group.redundantItems where !protected.contains(redundant.id) {
+                        if ids.insert(redundant.id).inserted {
+                            bytes += redundant.fileSize
+                        }
+                    }
+                }
+                return (ids, bytes)
+            }.value
+            await MainActor.run {
+                self.selectedIds = newIds
+                self.selectedBytes = newBytes
             }
         }
     }
@@ -331,7 +349,11 @@ struct DuplicateGroupListView: View {
                 let res = try await viewModel.deletePhotoItems(items)
                 await MainActor.run {
                     isDeleting = false
-                    for item in items { selectedIds.remove(item.id) }
+                    for item in items {
+                        if selectedIds.remove(item.id) != nil {
+                            selectedBytes = max(0, selectedBytes - item.fileSize)
+                        }
+                    }
                     resultAlertMessage = "已安全将 \(res.count) 个重复副本移入系统「最近删除」，预计释放 \(ByteFormatHelper.string(from: res.freedBytes))。"
                 }
             } catch {

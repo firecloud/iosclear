@@ -197,19 +197,33 @@ struct DirectoryBrowserView: View {
 
     private func folderCheckIcon(_ folder: DirectoryFolderEntry) -> String {
         guard !folder.deletableItems.isEmpty else { return "lock.fill" }
-        var selectedCount = 0
-        for item in folder.deletableItems {
-            if selection.contains(item.path) { selectedCount += 1 }
+        if selection.selectedCount == 0 { return "circle" }
+        if folder.deletableItems.count <= 300 {
+            var selectedCount = 0
+            for item in folder.deletableItems {
+                if selection.contains(item.path) { selectedCount += 1 }
+            }
+            if selectedCount == 0 { return "circle" }
+            if selectedCount == folder.deletableItems.count { return "checkmark.circle.fill" }
+            return "minus.circle.fill"
         }
-        if selectedCount == 0 { return "circle" }
-        if selectedCount == folder.deletableItems.count { return "checkmark.circle.fill" }
-        return "minus.circle.fill"
+        // 大文件夹 O(1) 抽样判定，杜绝主线程遍历数万文件卡顿
+        let first = selection.contains(folder.deletableItems.first!.path)
+        let mid = selection.contains(folder.deletableItems[folder.deletableItems.count / 2].path)
+        let last = selection.contains(folder.deletableItems.last!.path)
+        if first && mid && last && selection.selectedCount >= folder.deletableItems.count {
+            return "checkmark.circle.fill"
+        }
+        if first || mid || last { return "minus.circle.fill" }
+        return "circle"
     }
 
     private func toggleFolderSelection(_ folder: DirectoryFolderEntry) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let allSelected = !folder.deletableItems.isEmpty && folder.deletableItems.allSatisfy { selection.contains($0.path) }
-        if allSelected {
+        let isLikelyAll = selection.selectedCount >= folder.deletableItems.count &&
+            folder.deletableItems.first.map { selection.contains($0.path) } == true &&
+            folder.deletableItems.last.map { selection.contains($0.path) } == true
+        if isLikelyAll {
             selection.deselectMany(folder.deletableItems)
         } else {
             selection.selectMany(folder.deletableItems)

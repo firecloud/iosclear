@@ -243,11 +243,6 @@ struct BigFileAndSystemRadarView: View {
             let report = await CleanerService.shared.deleteFiles(items)
             await MainActor.run {
                 isCleaning = false
-                selection.removeDeletedPaths(report.deletedPaths)
-                viewModel.totalFreedInSession += report.freedBytes
-                viewModel.removePathsAcrossAllDeepCaches(report.deletedPaths)
-                viewModel.refreshEnvironment()
-
                 if let old = result {
                     let remBig = old.bigFiles.filter { !report.deletedPaths.contains($0.file.path) }
                     let remSys = old.systemJunkGroups.map { g in
@@ -259,9 +254,20 @@ struct BigFileAndSystemRadarView: View {
                             items: g.items.filter { !report.deletedPaths.contains($0.path) }
                         )
                     }
+                    var remLookup: [String: CacheFileItem] = [:]
+                    for b in remBig { remLookup[b.file.path] = b.file }
+                    for g in remSys {
+                        for f in g.items { remLookup[f.path] = f }
+                    }
+                    selection.removeDeletedPaths(report.deletedPaths, remainingLookup: remLookup)
                     self.result = RadarScanResult(bigFiles: remBig, systemJunkGroups: remSys, scannedAppCount: old.scannedAppCount)
                     self.rebuildFilteredBigFiles()
+                } else {
+                    selection.clearAll()
                 }
+                viewModel.totalFreedInSession += report.freedBytes
+                viewModel.removePathsAcrossAllDeepCaches(report.deletedPaths)
+                viewModel.refreshEnvironment()
 
                 var msg = "成功清理 \(report.deletedCount) 个大文件/系统垃圾，释放 \(ByteFormatHelper.string(from: report.freedBytes))。"
                 if report.failedCount > 0 {

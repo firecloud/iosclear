@@ -42,6 +42,7 @@ final class PhotoCleanerViewModel: ObservableObject {
     func startScan() {
         scanTask?.cancel()
         isScanning = true
+        IdleTimerGuard.shared.beginKeepAwake()
         progress = PhotoScanProgress(stageText: "准备扫描系统相册...", progress: 0.02, detailText: "")
         let currentSensitivity = sensitivity
 
@@ -51,6 +52,7 @@ final class PhotoCleanerViewModel: ObservableObject {
                     self.progress = prog
                 }
             }
+            IdleTimerGuard.shared.endKeepAwake()
             if !Task.isCancelled {
                 self.snapshot = result
                 self.isScanning = false
@@ -59,6 +61,9 @@ final class PhotoCleanerViewModel: ObservableObject {
     }
 
     func cancelScan() {
+        if isScanning {
+            IdleTimerGuard.shared.endKeepAwake()
+        }
         scanTask?.cancel()
         isScanning = false
         progress = PhotoScanProgress(stageText: "已停止相册扫描", progress: 0, detailText: "")

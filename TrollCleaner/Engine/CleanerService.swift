@@ -58,11 +58,13 @@ final class CleanerService {
         return DeviceStorageSnapshot(totalCapacity: 0, availableCapacity: 0)
     }
 
-    /// 异步执行安全文件删除
+    /// 异步执行安全文件删除（批量无锁查白名单 + 删后自动安全回收空缓存子目录）
     func deleteFiles(_ items: [CacheFileItem]) async -> CleanExecutionReport {
-        await Task.detached(priority: .userInitiated) {
+        let protectedSnapshot = WhitelistStore.shared.protectedIdsSnapshot()
+        return await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             var deletedPaths = Set<String>()
+            var touchedParentDirs = Set<String>()
             var freedBytes: Int64 = 0
             var skippedProtected = 0
             var failedCount = 0
@@ -70,7 +72,7 @@ final class CleanerService {
 
             for item in items {
                 // 硬性安全防护：核心数据库/配置文件 及 用户保护白名单绝不允许删除
-                guard item.isDeletable, !WhitelistStore.shared.isProtected(item.path) else {
+                guard item.isDeletable, !protectedSnapshot.contains(item.path) else {
                     skippedProtected += 1
                     continue
                 }
@@ -83,6 +85,10 @@ final class CleanerService {
                     try fm.removeItem(atPath: item.path)
                     deletedPaths.insert(item.path)
                     freedBytes += item.size
+                    let parent = (item.path as NSString).deletingLastPathComponent
+                    if !parent.isEmpty {
+                        touchedParentDirs.insert(parent)
+                    }
                 } catch {
                     failedCount += 1
                     if firstError == nil {
@@ -90,6 +96,9 @@ final class CleanerService {
                     }
                 }
             }
+
+            // 清理完文件后，顺手回收已经完全变空的缓存子目录（仅限 Caches/tmp 子目录，绝不删容器根或 Documents 根）
+            Self.pruneEmptyCacheSubdirectories(touchedParentDirs, fm: fm)
 
             return CleanExecutionReport(
                 deletedPaths: deletedPaths,
@@ -100,5 +109,24 @@ final class CleanerService {
                 firstErrorMessage: firstError
             )
         }.value
+    }
+
+    private static func pruneEmptyCacheSubdirectories(_ dirs: Set<String>, fm: FileManager) {
+        let protectedDirNames: Set<String> = ["Documents", "Library", "Caches", "tmp", "Preferences", "Application Support"]
+        // 按路径深度从深到浅尝试清理空目录
+        let sortedDirs = dirs.sorted { $0.count > $1.count }
+        for dir in sortedDirs {
+            var current = dir
+            for _ in 0..<4 {
+                let lastName = (current as NSString).lastPathComponent
+                if protectedDirNames.contains(lastName) { break }
+                // 仅在 Caches 或 tmp 子树下安全回收空文件夹
+                let lower = current.lowercased()
+                guard lower.contains("/library/caches/") || lower.contains("/tmp/") else { break }
+                guard let contents = try? fm.contentsOfDirectory(atPath: current), contents.isEmpty else { break }
+                guard (try? fm.removeItem(atPath: current)) != nil else { break }
+                current = (current as NSString).deletingLastPathComponent
+            }
+        }
     }
 }

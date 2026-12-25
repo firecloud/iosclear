@@ -45,8 +45,15 @@ final class PhotoCleanerService {
     private let thumbCache = NSCache<NSString, UIImage>()
 
     private init() {
-        thumbCache.countLimit = 600
-        thumbCache.totalCostLimit = 80 * 1024 * 1024
+        thumbCache.countLimit = 500
+        thumbCache.totalCostLimit = 60 * 1024 * 1024
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.thumbCache.removeAllObjects()
+        }
     }
 
     /// 请求完整相册读写权限（支持扫描分类与安全删除）
@@ -100,12 +107,19 @@ final class PhotoCleanerService {
             var totalBytes: Int64 = 0
             let largeVideoThreshold: Int64 = 50 * 1024 * 1024 // 50MB
 
+            var validAssetIds = Set<String>()
+            validAssetIds.reserveCapacity(totalCount)
+            var cacheHits = 0
+
             for idx in 0..<totalCount {
                 if Task.isCancelled { break }
                 let asset = fetchResult.object(at: idx)
                 guard asset.mediaType == .image || asset.mediaType == .video else { continue }
 
-                let size = self.exactAssetFileSize(asset)
+                validAssetIds.insert(asset.localIdentifier)
+                let modTs = (asset.modificationDate ?? asset.creationDate ?? Date.distantPast).timeIntervalSince1970
+                let cachedFeature = PhotoIndexCache.shared.lookup(id: asset.localIdentifier, modTimestamp: modTs)
+                let size = cachedFeature?.fileSize ?? self.exactAssetFileSize(asset)
                 totalBytes += size
 
                 let isVideo = (asset.mediaType == .video)
@@ -172,57 +186,90 @@ final class PhotoCleanerService {
             let hashTargetSize = CGSize(width: 48, height: 48)
             for (idx, item) in photoItems.enumerated() {
                 if Task.isCancelled { break }
-                autoreleasepool {
-                    var thumbImg: UIImage?
-                    self.imageManager.requestImage(
-                        for: item.asset,
-                        targetSize: hashTargetSize,
-                        contentMode: .aspectFill,
-                        options: hashRequestOptions
-                    ) { img, _ in
-                        thumbImg = img
-                    }
-
-                    // 表情包多维视觉识别（动图 / 熊猫头 / 白底梗图 / 小尺寸方图 / 透明贴纸）
-                    let uti = PHAssetResource.assetResources(for: item.asset).first?.uniformTypeIdentifier
-                    let memeEval = MemeDetectorEngine.evaluatePhotoAsset(
-                        asset: item.asset,
-                        fileSize: item.fileSize,
-                        thumbnail: thumbImg,
-                        uniformTypeIdentifier: uti
-                    )
-                    if memeEval.isMeme {
+                let modTs = (item.asset.modificationDate ?? item.creationDate).timeIntervalSince1970
+                if let cached = PhotoIndexCache.shared.lookup(id: item.id, modTimestamp: modTs) {
+                    cacheHits += 1
+                    if let mr = cached.memeReason, !mr.isEmpty {
                         var memeItem = item
-                        memeItem.memeReason = memeEval.reason
+                        memeItem.memeReason = mr
                         detectedMemes.append(memeItem)
                     }
-
-                    // 模糊/全黑/过曝废片检测（复用同一张 48x48 缩略图，零额外 I/O 成本）
-                    let qualityEval = PhotoQualityAnalyzer.evaluate(
-                        asset: item.asset,
-                        thumbnail: thumbImg,
-                        isMeme: memeEval.isMeme
-                    )
-                    if qualityEval.isBadQuality {
+                    if let qr = cached.qualityIssueReason, !qr.isEmpty {
                         var badItem = item
-                        badItem.qualityIssueReason = qualityEval.reason
+                        badItem.qualityIssueReason = qr
                         detectedBadQuality.append(badItem)
                     }
-
-                    if let img = thumbImg, let hash = PhotoDuplicateDetector.computeDHash(for: img) {
+                    if let hash = cached.dHash {
                         let ratio = item.pixelHeight > 0 ? Double(item.pixelWidth) / Double(item.pixelHeight) : 1.0
-                        hashedPhotos.append(PhotoDuplicateDetector.HashedPhoto(
-                            item: item,
-                            hash: hash,
-                            aspectRatio: ratio
-                        ))
+                        hashedPhotos.append(PhotoDuplicateDetector.HashedPhoto(item: item, hash: hash, aspectRatio: ratio))
+                    }
+                } else {
+                    autoreleasepool {
+                        var thumbImg: UIImage?
+                        self.imageManager.requestImage(
+                            for: item.asset,
+                            targetSize: hashTargetSize,
+                            contentMode: .aspectFill,
+                            options: hashRequestOptions
+                        ) { img, _ in
+                            thumbImg = img
+                        }
+
+                        // 表情包多维视觉识别（动图 / 熊猫头 / 白底梗图 / 小尺寸方图 / 透明贴纸）
+                        let uti = PHAssetResource.assetResources(for: item.asset).first?.uniformTypeIdentifier
+                        let memeEval = MemeDetectorEngine.evaluatePhotoAsset(
+                            asset: item.asset,
+                            fileSize: item.fileSize,
+                            thumbnail: thumbImg,
+                            uniformTypeIdentifier: uti
+                        )
+                        let memeReason: String? = memeEval.isMeme ? memeEval.reason : nil
+                        if let mr = memeReason {
+                            var memeItem = item
+                            memeItem.memeReason = mr
+                            detectedMemes.append(memeItem)
+                        }
+
+                        // 模糊/全黑/过曝废片检测
+                        let qualityEval = PhotoQualityAnalyzer.evaluate(
+                            asset: item.asset,
+                            thumbnail: thumbImg,
+                            isMeme: memeEval.isMeme
+                        )
+                        let qualityReason: String? = qualityEval.isBadQuality ? qualityEval.reason : nil
+                        if let qr = qualityReason {
+                            var badItem = item
+                            badItem.qualityIssueReason = qr
+                            detectedBadQuality.append(badItem)
+                        }
+
+                        let computedHash = thumbImg.flatMap { PhotoDuplicateDetector.computeDHash(for: $0) }
+                        if let hash = computedHash {
+                            let ratio = item.pixelHeight > 0 ? Double(item.pixelWidth) / Double(item.pixelHeight) : 1.0
+                            hashedPhotos.append(PhotoDuplicateDetector.HashedPhoto(
+                                item: item,
+                                hash: hash,
+                                aspectRatio: ratio
+                            ))
+                        }
+
+                        PhotoIndexCache.shared.store(
+                            id: item.id,
+                            feature: CachedPhotoFeature(
+                                modTimestamp: modTs,
+                                fileSize: item.fileSize,
+                                dHash: computedHash,
+                                memeReason: memeReason,
+                                qualityIssueReason: qualityReason
+                            )
+                        )
                     }
                 }
 
-                if idx % 80 == 0 || idx == photoItems.count - 1 {
+                if idx % 100 == 0 || idx == photoItems.count - 1 {
                     let p = 0.35 + 0.45 * (Double(idx + 1) / Double(max(1, photoItems.count)))
                     onProgress(PhotoScanProgress(
-                        stageText: "正在查重图片、识别表情包与模糊废片...",
+                        stageText: cacheHits > 0 ? "增量加速分析中（已命中缓存 \(cacheHits) 张）..." : "正在查重图片、识别表情包与模糊废片...",
                         progress: p,
                         detailText: "已分析 \(idx + 1)/\(photoItems.count) 张 · 表情包 \(detectedMemes.count) · 废片 \(detectedBadQuality.count)"
                     ))
@@ -241,18 +288,33 @@ final class PhotoCleanerService {
 
             for (idx, item) in videoItems.enumerated() {
                 if Task.isCancelled { break }
-                autoreleasepool {
-                    var posterImg: UIImage?
-                    self.imageManager.requestImage(
-                        for: item.asset,
-                        targetSize: hashTargetSize,
-                        contentMode: .aspectFill,
-                        options: hashRequestOptions
-                    ) { img, _ in
-                        posterImg = img
+                let modTs = (item.asset.modificationDate ?? item.creationDate).timeIntervalSince1970
+                if let cached = PhotoIndexCache.shared.lookup(id: item.id, modTimestamp: modTs) {
+                    hashedVideos.append(PhotoDuplicateDetector.HashedVideo(item: item, posterHash: cached.dHash))
+                } else {
+                    autoreleasepool {
+                        var posterImg: UIImage?
+                        self.imageManager.requestImage(
+                            for: item.asset,
+                            targetSize: hashTargetSize,
+                            contentMode: .aspectFill,
+                            options: hashRequestOptions
+                        ) { img, _ in
+                            posterImg = img
+                        }
+                        let hash = posterImg.flatMap { PhotoDuplicateDetector.computeDHash(for: $0) }
+                        hashedVideos.append(PhotoDuplicateDetector.HashedVideo(item: item, posterHash: hash))
+                        PhotoIndexCache.shared.store(
+                            id: item.id,
+                            feature: CachedPhotoFeature(
+                                modTimestamp: modTs,
+                                fileSize: item.fileSize,
+                                dHash: hash,
+                                memeReason: nil,
+                                qualityIssueReason: nil
+                            )
+                        )
                     }
-                    let hash = posterImg.flatMap { PhotoDuplicateDetector.computeDHash(for: $0) }
-                    hashedVideos.append(PhotoDuplicateDetector.HashedVideo(item: item, posterHash: hash))
                 }
 
                 if idx % 30 == 0 || idx == videoItems.count - 1 {
@@ -263,6 +325,11 @@ final class PhotoCleanerService {
                         detailText: "已分析 \(idx + 1)/\(videoItems.count) 条视频"
                     ))
                 }
+            }
+
+            // 落盘保存增量索引并清理已删除资产的旧缓存
+            if !Task.isCancelled {
+                PhotoIndexCache.shared.pruneAndPersist(validIds: validAssetIds)
             }
 
             let dupVideos = PhotoDuplicateDetector.clusterDuplicateVideos(

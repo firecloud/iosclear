@@ -52,6 +52,7 @@ final class AppDetailController: ObservableObject {
 
         scanTask?.cancel()
         isScanning = true
+        IdleTimerGuard.shared.beginKeepAwake()
         selection.clearAll()
         progressInfo = DeepScanProgress(scannedCount: 0, totalBytesFound: 0, visualMediaCount: 0, currentDirectory: "正在打开容器...")
 
@@ -61,6 +62,7 @@ final class AppDetailController: ObservableObject {
                     self?.progressInfo = progress
                 }
             }
+            IdleTimerGuard.shared.endKeepAwake()
             if !Task.isCancelled {
                 self.scanResult = result
                 self.isScanning = false
@@ -94,12 +96,13 @@ final class AppDetailController: ObservableObject {
     func executeClean(items: [CacheFileItem], app: AppContainerInfo, viewModel: CleanerViewModel, onFinished: @escaping (String) -> Void) {
         guard !items.isEmpty, !isCleaning else { return }
         isCleaning = true
+        IdleTimerGuard.shared.beginKeepAwake()
 
         Task {
             let report = await CleanerService.shared.deleteFiles(items)
             await MainActor.run {
+                IdleTimerGuard.shared.endKeepAwake()
                 self.isCleaning = false
-                self.selection.removeDeletedPaths(report.deletedPaths)
 
                 // 先同步更新全局 ViewModel，再立即写回本控制器并递增 revision 触发全部子页面瞬间移除已删项
                 viewModel.recordCleanedFiles(for: app.bundleIdentifier, report: report)
@@ -119,6 +122,8 @@ final class AppDetailController: ObservableObject {
                         scannedFileCount: remaining.count
                     )
                 }
+                let lookup = self.scanResult?.fileByPath ?? [:]
+                self.selection.removeDeletedPaths(report.deletedPaths, remainingLookup: lookup)
                 self.dataRevision += 1
 
                 var msg = "成功清理 \(report.deletedCount) 个文件，释放空间 \(ByteFormatHelper.string(from: report.freedBytes))。"
@@ -329,9 +334,18 @@ struct FloatingCleanBar: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(selection.selectedCount == 0 ? "请选择需要清理的缓存" : "已选 \(selection.selectedCount) 项")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                if selection.isBatchUpdating {
+                    HStack(spacing: 6) {
+                        ProgressView().scaleEffect(0.75)
+                        Text("正在批量更新勾选...")
+                            .font(.caption)
+                            .foregroundColor(.accentColor)
+                    }
+                } else {
+                    Text(selection.selectedCount == 0 ? "请选择需要清理的缓存" : "已选 \(selection.selectedCount) 项")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
                 Text(ByteFormatHelper.string(from: selection.selectedBytes))
                     .font(.headline.weight(.bold))
                     .foregroundColor(selection.selectedCount == 0 ? .secondary : .orange)
@@ -339,7 +353,7 @@ struct FloatingCleanBar: View {
 
             Spacer()
 
-            if selection.selectedCount > 0 {
+            if selection.selectedCount > 0 && !selection.isBatchUpdating {
                 Button("清空勾选") {
                     selection.clearAll()
                 }
@@ -348,7 +362,7 @@ struct FloatingCleanBar: View {
             }
 
             Button(action: {
-                guard selection.selectedCount > 0 && !isCleaning else { return }
+                guard selection.selectedCount > 0 && !isCleaning && !selection.isBatchUpdating else { return }
                 showCleanConfirm = true
             }) {
                 HStack(spacing: 6) {
@@ -362,11 +376,11 @@ struct FloatingCleanBar: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 11)
-                .background(selection.selectedCount == 0 || isCleaning ? Color.gray : Color.red)
+                .background(selection.selectedCount == 0 || isCleaning || selection.isBatchUpdating ? Color.gray : Color.red)
                 .foregroundColor(.white)
                 .cornerRadius(12)
             }
-            .disabled(selection.selectedCount == 0 || isCleaning)
+            .disabled(selection.selectedCount == 0 || isCleaning || selection.isBatchUpdating)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -548,46 +562,46 @@ private struct CategoryListTabView: View {
         .listStyle(.insetGrouped)
     }
 
+    /// O(1) 分类选中状态图标（直接读取 countByCategory，绝不在渲染时遍历数万文件）
     private func categoryCheckIcon(_ group: CategoryGroup) -> String {
         if group.category == .protectedData { return "lock.shield.fill" }
-        var deletableCount = 0
-        var selectedCount = 0
-        for item in group.items where item.isDeletable {
-            deletableCount += 1
-            if selection.contains(item.path) { selectedCount += 1 }
-        }
-        if deletableCount == 0 { return "lock.fill" }
+        guard !group.items.isEmpty else { return "lock.fill" }
+        let selectedCount = selection.selectedCount(in: group.category)
         if selectedCount == 0 { return "circle" }
-        if selectedCount == deletableCount { return "checkmark.circle.fill" }
+        if selectedCount >= group.items.count { return "checkmark.circle.fill" }
         return "minus.circle.fill"
     }
 
     private func toggleCategorySelection(_ group: CategoryGroup) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let deletables = group.items.filter { $0.isDeletable && !WhitelistStore.shared.isProtected($0.path) }
-        let allSelected = !deletables.isEmpty && deletables.allSatisfy { selection.contains($0.path) }
-        if allSelected {
-            selection.deselectMany(deletables)
+        let selectedCount = selection.selectedCount(in: group.category)
+        if selectedCount > 0 && selectedCount >= group.items.count {
+            selection.deselectMany(group.items)
         } else {
-            selection.selectMany(deletables)
+            selection.selectMany(group.items)
         }
     }
 
     private func accountCheckIcon(_ account: AppAccountBucket) -> String {
         guard !account.cleanableItems.isEmpty else { return "lock.fill" }
-        var count = 0
-        for item in account.cleanableItems {
-            if selection.contains(item.path) { count += 1 }
+        if selection.selectedCount == 0 { return "circle" }
+        // 轻量抽检首尾与中点，避免在主线程遍历数万项
+        let first = selection.contains(account.cleanableItems.first!.path)
+        let last = selection.contains(account.cleanableItems.last!.path)
+        let mid = selection.contains(account.cleanableItems[account.cleanableItems.count / 2].path)
+        if first && last && mid && selection.selectedCount >= account.cleanableItems.count {
+            return "checkmark.circle.fill"
         }
-        if count == 0 { return "circle" }
-        if count == account.cleanableItems.count { return "checkmark.circle.fill" }
-        return "minus.circle.fill"
+        if first || last || mid { return "minus.circle.fill" }
+        return "circle"
     }
 
     private func toggleAccountSelection(_ account: AppAccountBucket) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let allSelected = !account.cleanableItems.isEmpty && account.cleanableItems.allSatisfy { selection.contains($0.path) }
-        if allSelected {
+        let isLikelyAll = selection.selectedCount >= account.cleanableItems.count &&
+            account.cleanableItems.first.map { selection.contains($0.path) } == true &&
+            account.cleanableItems.last.map { selection.contains($0.path) } == true
+        if isLikelyAll {
             selection.deselectMany(account.cleanableItems)
         } else {
             selection.selectMany(account.cleanableItems)
@@ -806,18 +820,23 @@ private struct CategoryDetailFileListView: View {
         cachedTotalBytes = cachedItems.reduce(0) { $0 + $1.size }
     }
 
+    /// O(1) 极速全选状态判定（彻底根治十万文件下全选卡死！）
     private var isAllSelected: Bool {
-        let deletables = cachedItems.filter { $0.isDeletable }
-        return !deletables.isEmpty && deletables.allSatisfy { selection.contains($0.path) }
+        guard !cachedItems.isEmpty, selection.selectedCount > 0 else { return false }
+        if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return selection.selectedCount(in: category) >= cachedItems.count
+        }
+        guard selection.selectedCount >= cachedItems.count else { return false }
+        return cachedItems.first.map { selection.contains($0.path) } == true &&
+            cachedItems.last.map { selection.contains($0.path) } == true
     }
 
     private func toggleAll() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        let deletables = cachedItems.filter { $0.isDeletable }
         if isAllSelected {
-            selection.deselectMany(deletables)
+            selection.deselectMany(cachedItems)
         } else {
-            selection.selectMany(deletables)
+            selection.selectMany(cachedItems)
         }
     }
 }

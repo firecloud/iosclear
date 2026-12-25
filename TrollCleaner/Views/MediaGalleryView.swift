@@ -354,8 +354,15 @@ struct MediaGalleryView: View {
         selection.toggle(item)
     }
 
+    /// O(1) 极速全选判定（避免渲染时遍历数万媒体项导致全选卡死）
     private var isAllFilteredSelected: Bool {
-        !cachedFilteredItems.isEmpty && cachedFilteredItems.allSatisfy { selection.contains($0.path) }
+        guard !cachedFilteredItems.isEmpty, selection.selectedCount >= cachedFilteredItems.count else {
+            return false
+        }
+        let first = cachedFilteredItems.first!.path
+        let mid = cachedFilteredItems[cachedFilteredItems.count / 2].path
+        let last = cachedFilteredItems.last!.path
+        return selection.contains(first) && selection.contains(mid) && selection.contains(last)
     }
 
     private func toggleSelectAllFiltered() {
