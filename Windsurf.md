@@ -120,3 +120,6 @@
 - **相册大图 HEIF 无损感批量压缩**：新增 `PhotoImageCompressorService.swift` 并集成至 `PhotoCategoryDetailView.swift`。
 - **冷启动秒显上次缓存榜 + 自定义参数中心**：新增 `CleanerSettingsStore.swift`，接入 `CleanerViewModel.swift`、各引擎阈值与 `SettingsAndInfoView.swift`。
 - 版本号升级至 `v2.2.0` 并推送 GitHub 自动编译打包。
+
+### 修复 v2.2.0 唯一编译错误
+- 修复 `PhotoImageCompressorService.swift` 中 `targetType` / `resultUTI` 不可变常量在 fallback 分支二次赋值的报错，并重新推送触发 `v2.2.0` 编译打包。

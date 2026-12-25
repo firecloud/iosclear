@@ -129,28 +129,22 @@ final class PhotoImageCompressorService {
         }
 
         let outData = NSMutableData()
-        let heicType = UTType.heic.identifier as CFString
-        let targetType: CFString
-        let resultUTI: String
-
-        if let dest = CGImageDestinationCreateWithData(outData, heicType, 1, nil) {
-            targetType = heicType
-            resultUTI = UTType.heic.identifier
+        let heicUTI = UTType.heic.identifier
+        if let dest = CGImageDestinationCreateWithData(outData, heicUTI as CFString, 1, nil) {
             let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
             CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
             if CGImageDestinationFinalize(dest) {
-                return (outData as Data, resultUTI)
+                return (outData as Data, heicUTI)
             }
         }
 
         // 兜底高压缩比 JPEG
         let jpegData = NSMutableData()
-        targetType = UTType.jpeg.identifier as CFString
-        resultUTI = UTType.jpeg.identifier
-        guard let dest = CGImageDestinationCreateWithData(jpegData, targetType, 1, nil) else { return nil }
+        let jpegUTI = UTType.jpeg.identifier
+        guard let dest = CGImageDestinationCreateWithData(jpegData, jpegUTI as CFString, 1, nil) else { return nil }
         let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
         CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
-        return (jpegData as Data, resultUTI)
+        return (jpegData as Data, jpegUTI)
     }
 }
