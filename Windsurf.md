@@ -133,4 +133,9 @@
 - **新增实时清理进度条**：`CleanerService.swift` 新增 `CleanProgress` 节流回调，在 `FloatingCleanBar`（应用详情页及视频/图片选择子页）、`OneTapSafeCleanView` 与 `BigFileAndSystemRadarView` 清理时实时显示进度条、已删项数/总项数、完成百分比与已释放空间。
 - **修复 iOS 15 底部「存储体检」Tab 图标不可见**：将 iOS 16+ 专属图标 `gauge.medium` 替换为全系兼容的 `speedometer`。
 - **消除「全部应用」列表右侧双箭头 (`> >`)**：`AppRowItemView` 新增 `showChevron` 参数，`AppListView` 传 `false` 避免与 `NavigationLink` 自带披露指示器重复。
-- 版本号升级至 `v2.3.0` 并推送自动编译打包。
+- 版本号升级至 `v2.3.0` 并推送自动编译打包（提交 `5489d62`）。
+- **CI 验证与产物**：GitHub Actions Run `51753992513` 编译签名一次通过，已发布 Release `v2.3.0` 并下载至 `dist/`：
+  - `TrollCleaner-v2.3.0-iOS15-TrollStore.tipa` / `.ipa`（1,994,556 字节，SHA-256: `C07FCBD2769B617F6B5BDD9439C3E3EA8093D3069F9BDF4ADBB3927C897DDB9F`）。
+
+## 2026-12-26 新增跨机开发交接规范（AGENTS.md）
+- 在仓库根目录新增 [AGENTS.md](AGENTS.md)，整理项目目录速查、iOS 15 兼容性红线、性能与 APFS 统计避坑清单、4 处版本号同步与 GitHub Actions 打包规范，供另一台机器的 Antigravity 打开项目时自动加载无缝接手。
